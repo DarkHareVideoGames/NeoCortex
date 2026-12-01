@@ -175,15 +175,15 @@ void performance(const View& v) {
         if (v.name[0]) {
             char name[65];
             glyphs(v.name, name, sizeof(name));
-            tft.setFreeFont(&FreeSansBold18pt7b);
+            tft.setFreeFont(&FreeSansBold12pt7b);
             tft.setTextSize(1);
-            if (tft.textWidth(name) > 219) {
+            if (tft.textWidth(name) > 255) {
                 size_t len = min(strlen(name) - 1, sizeof(name) - 4);
                 do {
                     memcpy(name + len, "...", 4);
-                } while (tft.textWidth(name) > 219 && len--);
+                } while (tft.textWidth(name) > 255 && len--);
             }
-            displayText(name, 19, 92, ML_DATUM, 1, White, &FreeSansBold18pt7b);
+            displayText(name, 19, 92, ML_DATUM, 1, White, &FreeSansBold12pt7b);
         } else {
             text(v.preset >= 0 ? "Nome indisponivel" : "A aguardar o preset",
                  19, 84, TL_DATUM, 1, Quiet, Panel);
