@@ -114,17 +114,82 @@ bool parseMeter(const Field& f, Event& event) {
     return true;
 }
 
-void nameFromRecord(const Field& record, char (&name)[PresetNameSize]) {
+void nameFromRecord(const Field& record, char (&name)[PresetNameSize], uint32_t key = 1) {
     Reader reader{record.data, record.data + record.size};
     while (reader.cursor != reader.end) {
         Field field;
         if (!reader.next(field)) return;
-        if (field.number != 1 || field.wire != 2) continue;
+        if (field.number != key || field.wire != 2) continue;
         size_t size = std::min(field.size, sizeof(name) - 1);
         memcpy(name, field.data, size);
         name[size] = 0;
         return;
     }
+}
+
+// Cabinet settings field 8 may occur inside a nested response.
+bool cabinetParameters(const uint8_t* data, size_t size, float* values, unsigned depth = 0) {
+    Reader reader{data, data + size};
+    while (reader.cursor != reader.end) {
+        Field field;
+        if (!reader.next(field)) return false;
+        if (field.number != 8 || field.wire != 2 || field.size < 5 ||
+            field.size > 15 || field.size % 5) continue;
+        Reader nested{field.data, field.data + field.size};
+        float result[3] = {};
+        bool valid = true;
+        while (nested.cursor != nested.end) {
+            Field entry;
+            if (!nested.next(entry) || entry.wire != 5 || entry.number < 1 || entry.number > 3) {
+                valid = false;
+                break;
+            }
+            const float value = readFloat(entry);
+            if (!std::isfinite(value) || value < 0 || value > 1) {
+                valid = false;
+                break;
+            }
+            result[entry.number - 1] = value;
+        }
+        if (valid) {
+            memcpy(values, result, sizeof(result));
+            return true;
+        }
+    }
+    if (depth == 3) return false;
+    reader.cursor = data;
+    while (reader.cursor != reader.end) {
+        Field field;
+        if (!reader.next(field)) return false;
+        if (field.wire == 2 && field.size && cabinetParameters(field.data, field.size, values, depth + 1)) return true;
+    }
+    return false;
+}
+
+void parseDetails(const Field& field, PresetDetails& details) {
+    const uint32_t n = field.number;
+    if (field.wire == 0) {
+        const uint64_t value = field.value;
+        if (n >= 3 && n <= 7 && value <= 255) details.controls[n - 3] = value;
+        if (n == 9 && value <= 5) details.bank = value;
+        if (n == 11 && value <= 5) details.capture = value;
+        if (n == 12 && value <= 5) details.cabinet = value;
+        if (n == 41) details.dirty = value != 0;
+        if (n == 44 && value <= 255) details.controls[5] = value;
+        if (n >= 48 && n <= 52 && value <= UINT32_MAX) details.models[n - 48] = value;
+        constexpr unsigned fields[] = {14, 15, 38, 39};
+        for (size_t i = 0; i < 4; ++i) {
+            if (n == fields[i]) details.assignments[i] = value < PresetCount ? value : -1;
+        }
+    }
+    if (field.wire == 2 && n == 31 && field.size >= FxCount) {
+        details.bypassKnown = true;
+        for (size_t i = 0; i < FxCount; ++i) {
+            if (field.data[i] == 0) details.enabled |= 1U << i;
+        }
+    }
+    if (field.wire == 2 && n == 32) nameFromRecord(field, details.captureName, 2);
+    if (field.wire == 2 && n == 33) nameFromRecord(field, details.cabinetName, 2);
 }
 
 }
@@ -135,13 +200,23 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
     bool hasNames = false;
     // The editor treats omitted proto3 false/zero values as defaults. Keep raw
     // presence in 127 for diagnostics and only infer unmuted if mode is on.
-    if (type == StateResponse) event.muted = 0;
+    if (type == StateResponse) {
+        event.muted = 0;
+        event.details.bank = 1;
+        for (auto& index : event.details.assignments) index = 0;
+    }
+    if (type == CabResponse) {
+        if (!cabinetParameters(payload, length, event.parameters)) return false;
+        event.count = 3;
+        return true;
+    }
     while (reader.cursor != reader.end) {
         Field field;
         if (!reader.next(field)) return false;
         if (type == TunerMode && !parseMode(field, event)) return false;
         if (type == TunerMetering && !parseMeter(field, event)) return false;
         if (type == StateResponse) {
+            parseDetails(field, event.details);
             if (field.number == 13) {
                 if (field.wire != 0 || field.value >= PresetCount) return false;
                 event.presetIndex = field.value;
@@ -154,8 +229,25 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
             if (field.wire != 0 || field.value >= PresetCount) return false;
             event.presetIndex = field.value;
         }
+        if (type == PresetChange && field.wire == 0 && field.number >= 5 && field.number <= 8) {
+            event.details.assignments[field.number - 5] = field.value < PresetCount ? field.value : -1;
+        }
+        if ((type == PresetAck || type == RenameResponse) && field.number == 4 && field.wire == 0) {
+            event.ok = field.value == 1;
+        }
+        if (type == DirtyChanged && field.number == 3 && field.wire == 0) event.details.dirty = field.value != 0;
+        if (type == FxResponse && field.number == 4 && field.wire == 2) {
+            if (field.size % 4) return false;
+            event.count = std::min(field.size / 4, MaxParameters);
+            memcpy(event.parameters, field.data, event.count * sizeof(float));
+            for (size_t i = 0; i < event.count; ++i) {
+                if (!std::isfinite(event.parameters[i]) || event.parameters[i] < 0 || event.parameters[i] > 1) return false;
+            }
+        }
+        if (type == FxResponse && field.number == 3 && field.wire == 0 && field.value < FxCount) event.slot = field.value;
     }
     if (type == StateResponse && length == 0) return false;
+    event.hasNames = hasNames;
     if (names && hasNames) {
         // Keep the catalogue from the last complete response if parsing failed.
         memset(*names, 0, sizeof(*names));
@@ -208,8 +300,13 @@ bool Receiver::ingest(const uint8_t* packet, size_t length, uint32_t now, Event&
     if (size < 4) return false;
     const size_t payloadLength = size - 4;
     const uint32_t type = read32(body + payloadLength);
-    if (type != TunerMode && type != TunerMetering &&
-        type != PresetChange && type != StateResponse) return false;
+    switch (type) {
+        case StateResponse: case PresetChange: case PresetAck: case TunerMode:
+        case TunerMetering: case FxResponse: case CabResponse: case RenameResponse:
+        case Value: case Selector: case Bypass: case FxValue: case FxType:
+        case CabSetting: case DirtyChanged: break;
+        default: return false;
+    }
 
     event = {};
     event.type = type;

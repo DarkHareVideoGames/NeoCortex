@@ -1,436 +1,891 @@
 #include <Arduino.h>
-#include <NimBLEDevice.h>
-
-#include <algorithm>
-#include <atomic>
-#include <cctype>
+#include <Preferences.h>
 #include <cmath>
 #include <cstring>
+#include <strings.h>
 
-#include "NanoProtocol.h"
-#include "Screen.h"
+#include "Commands.h"
+#include "Panel.h"
+#include "Touch.h"
+#include "Transport.h"
+#include "fx_models.h"
 
 namespace {
 
+using panel::Page;
+using panel::Point;
+using panel::Rect;
+using transport::Access;
+
 constexpr uint32_t TunerExpiryMs = 750;
-constexpr uint32_t ScanMs = 5000;
-constexpr uint32_t RetryMs = 1500;
+constexpr uint32_t SliderIntervalMs = 60;
+constexpr uint32_t RequestTimeoutMs = 8000;
+constexpr const char* Version = "0.2";
 
-QueueHandle_t candidates;
-QueueHandle_t incoming;
-NimBLEClient* client;
-NimBLERemoteCharacteristic* writer;
-NimBLEScan* scan;
-nano::Receiver receiver;
-std::atomic<int> disconnectReason{0};
-std::atomic<unsigned> dropped{0};
-std::atomic<unsigned> notifications{0};
-std::atomic<uint16_t> notifyHandle{0};
+const char* captureLabels[] = {"Gain", "Level", "Bass", "Mid", "Treble", "Capture Volume"};
+const char* cabinetLabels[] = {"Output", "High Pass", "Low Pass"};
 
-const char* linkText = "BLE | A INICIAR";
-bool ready = false;
-uint32_t retryAt;
-unsigned scans;
-unsigned connections;
-unsigned count127, count128, valid128, count29, writes;
-uint32_t last128, presetAt, lastBeforePreset;
-bool waitingAfterPreset, hadMeterBeforePreset;
-nano::Event reading;
-int presetIndex = -1;
-char presetName[nano::PresetNameSize];
-bool tunerMode, modeKnown;
-uint32_t stateDue, stateRequestedAt;
-unsigned stateAttempts;
+Preferences prefs;
+touch::Calibration calibration;
+Point calibrationPoints[4];
+uint8_t calibrationStep;
+bool calibrated, prefsReady;
+bool stageLock = true;
+uint8_t brightness = 85;
+Page page = Page::Performance;
+Page browserReturn = Page::Performance;
+
+bool connected, modeKnown, tunerMode;
+unsigned linkGeneration, count127, count128, count29, count2;
+bool trace;
+nano::Event pitch;
 float referenceHz;
-int8_t mute = -1;
-bool traceAll = false;
+int8_t muted = -1;
+int preset = -1;
+nano::PresetDetails details;
+bool detailsKnown, namesKnown;
+uint8_t lastCapture, lastCabinet;
+nano::PresetNames names;
 
-class ScanCallbacks : public NimBLEScanCallbacks {
-    void onResult(const NimBLEAdvertisedDevice* device) override {
-        if (!device->isConnectable()) return;
-        auto name = device->getName();
-        for (auto& ch : name) ch = std::tolower(static_cast<unsigned char>(ch));
-        if (name.find("nano cortex controller") != std::string::npos) return;
-        bool matches = name.find("nano cortex") != std::string::npos;
-        for (const auto service : nano::Services) {
-            matches |= device->isAdvertisingService(NimBLEUUID(service));
-        }
-        if (!matches) return;
-        const NimBLEAddress address = device->getAddress();
-        xQueueSend(candidates, address.getBase(), 0);
-    }
-} scanCallbacks;
+uint32_t stateDue, stateDeadline, stateAskedAt, lastPhysicalPresetAt;
+bool stateFull;
+uint8_t initialRetries;
+int8_t loadTarget = -1;
+uint8_t firstPreset;
 
-class ClientCallbacks : public NimBLEClientCallbacks {
-    void onDisconnect(NimBLEClient*, int reason) override {
-        disconnectReason.store(reason == 0 ? -1 : reason);
-    }
-} clientCallbacks;
+enum class Operation : uint8_t { None, Save, Copy, Rename, Load };
+enum class Phase : uint8_t { Idle, Confirm, Writing, Verifying };
+Operation operation = Operation::None;
+Phase phase = Phase::Idle;
+int8_t target = -1, source = -1;
+uint16_t activeToken, tokenCounter;
+uint32_t operationDeadline;
+bool renameAccepted;
+char pendingName[nano::PresetNameSize];
+const char* message = "";
 
-int onGapEvent(ble_gap_event* gap, void*) {
-    if (gap->type != BLE_GAP_EVENT_NOTIFY_RX ||
-        gap->notify_rx.attr_handle != notifyHandle.load()) return 0;
-    // Large ATT notifications may span a chain of NimBLE mbufs.
-    static uint8_t data[514];
-    auto* packet = gap->notify_rx.om;
-    const size_t length = OS_MBUF_PKTLEN(packet);
-    ++notifications;
-    if (length > sizeof(data) || os_mbuf_copydata(packet, 0, length, data)) return 0;
-    nano::Event event;
-    if (receiver.ingest(data, length, millis(), event) &&
-        xQueueSend(incoming, &event, 0) != pdTRUE) {
-        ++dropped;
-    }
-    return 0;
+int editSlot = -1;
+int editPreset = -1;
+float values[nano::MaxParameters], originals[nano::MaxParameters];
+uint8_t valueCount, firstParam;
+uint32_t changedParams, sliderPending, sliderAt, parameterDeadline;
+bool reverting;
+uint16_t parameterToken;
+int parameterRequestSlot = -1;
+uint16_t tunerToken;
+bool requestedTunerMode;
+uint32_t lastTunerModeAt, tunerAskedAt;
+
+bool touchDown;
+Point touchStart{}, touchLast{}, rawLast{};
+uint32_t downAt, lastContact, lastFrame;
+bool touchDragged;
+
+bool allowUser() { return connected && !stageLock; }
+
+uint16_t nextToken() {
+    if (++tokenCounter == 0) ++tokenCounter;
+    return tokenCounter;
 }
 
-bool readingFresh(uint32_t now) {
-    return ready && reading.valid && now - reading.receivedAt < TunerExpiryMs;
-}
+int fxIndex(int slot) { return slot < 2 ? slot : slot - 2; }
 
-void draw() {
-    screen::render({linkText, ready, tunerMode, presetIndex, presetName,
-                    readingFresh(millis()), reading.note, reading.cents,
-                    reading.centered, referenceHz, mute});
-}
-
-void printBytes(const uint8_t* data, size_t shown, size_t total) {
-    for (size_t i = 0; i < shown; ++i) Serial.printf(" %02X", data[i]);
-    if (shown < total) Serial.print(" ...");
-    Serial.println();
-}
-
-void prepareRetry() {
-    ready = false;
-    writer = nullptr;
-    reading = {};
-    referenceHz = 0;
-    mute = -1;
-    last128 = 0;
-    modeKnown = tunerMode = false;
-    presetIndex = -1;
-    presetName[0] = 0;
-    presetAt = 0;
-    stateDue = stateRequestedAt = 0;
-    stateAttempts = 0;
-    notifyHandle.store(0);
-    notifications.store(0);
-    waitingAfterPreset = false;
-    xQueueReset(incoming);
-    xQueueReset(candidates);
-    retryAt = millis() + RetryMs;
-    linkText = "BLE | A AGUARDAR";
-}
-
-void connectNano(const NimBLEAddress& address) {
-    scan->stop();
-    linkText = "BLE | A LIGAR";
-    draw();
-    Serial.printf("[%lu ms] BLE candidato %s\n", millis(), address.toString().c_str());
-    receiver.reset();
-    xQueueReset(incoming);
-    if (!client->connect(address)) {
-        Serial.printf("BLE ligação falhou (erro %d)\n", client->getLastError());
-        prepareRetry();
-        return;
+const nano_fx_model_t* modelFor(int slot) {
+    if (slot < 0 || slot == 2 || slot == 3 || slot > 6) return nullptr;
+    const auto id = details.models[fxIndex(slot)];
+    for (unsigned i = 0; id && i < NANO_FX_MODEL_COUNT; ++i) {
+        if (NANO_FX_MODELS[i].type == id) return &NANO_FX_MODELS[i];
     }
-    Serial.printf("BLE GATT ligado, MTU=%u, a procurar C304/C305\n", client->getMTU());
-
-    const auto& services = client->getServices(true);
-    for (const auto serviceId : nano::Services) {
-        for (auto* service : services) {
-            if (service->getUUID() != NimBLEUUID(serviceId)) continue;
-            const auto& characteristics = service->getCharacteristics(true);
-            NimBLERemoteCharacteristic* tx = nullptr;
-            NimBLERemoteCharacteristic* rx = nullptr;
-            for (auto* ch : characteristics) {
-                if (ch->getUUID() == NimBLEUUID(nano::WriteCharacteristic) && ch->canWrite()) tx = ch;
-                if (ch->getUUID() == NimBLEUUID(nano::NotifyCharacteristic) && ch->canNotify()) rx = ch;
-            }
-            if (!tx || !rx || !rx->getDescriptor(NimBLEUUID(uint16_t(0x2902)))) continue;
-            notifyHandle.store(rx->getHandle());
-            if (!rx->subscribe(true, nullptr, true) || !client->isConnected()) {
-                notifyHandle.store(0);
-                continue;
-            }
-            writer = tx;
-            ready = true;
-            stateDue = millis() + 300;
-            ++connections;
-            linkText = "BLE | LIGADO";
-            Serial.printf("[%lu ms] BLE ligação #%u: %04X/C305 notificações activas. Escuta inicial.\n",
-                          millis(), connections, serviceId);
-            return;
-        }
-    }
-    Serial.println("BLE configuração falhou (C304/C305 ou subscrição)");
-    if (client->isConnected()) client->disconnect();
-    prepareRetry();
+    return nullptr;
 }
 
-void pollLink() {
-    const int reason = disconnectReason.exchange(0);
-    if (reason) {
-        Serial.printf("[%lu ms] BLE desligado (motivo %d); nova procura automática\n", millis(), reason);
-        prepareRetry();
-    }
-    if (ready || client->isConnected() || int32_t(millis() - retryAt) < 0) return;
-    ble_addr_t address;
-    if (xQueueReceive(candidates, &address, 0) == pdTRUE) {
-        connectNano(NimBLEAddress(address));
-    } else if (!scan->isScanning()) {
-        linkText = "BLE | A PROCURAR";
-        if (!scan->start(ScanMs)) {
-            Serial.println("BLE não iniciou procura; nova tentativa");
-            prepareRetry();
-            return;
-        }
-        ++scans;
-        if (scans == 1 || scans % 6 == 0) {
-            Serial.printf("[%lu ms] BLE a procurar Nano Cortex (ciclo %u)\n", millis(), scans);
-        }
-    }
+const char* slotName(int slot) {
+    if (slot == 2) return details.captureName[0] ? details.captureName : "Capture";
+    if (slot == 3) return details.cabinetName[0] ? details.cabinetName : "Cabinet";
+    const auto* model = modelFor(slot);
+    return model ? model->name : "Modelo indisponivel";
 }
 
-bool sendFrame(uint32_t type, const uint8_t* payload, size_t length) {
-    if (!ready || !client->isConnected()) {
-        Serial.println("TX indisponível: BLE desligado");
-        return false;
+panel::State slotState(int slot) {
+    using State = panel::State;
+    if (!detailsKnown) return State::Unknown;
+    if (slot == 2) {
+        if (details.capture) return State::On;
+        return details.captureName[0] || lastCapture ? State::Off : State::Empty;
     }
-    uint8_t frame[nano::MaxCommand];
-    const size_t size = nano::encodeFrame(type, payload, length, frame);
-    if (!size) return false;
-    Serial.printf("[%lu ms] TX C304 %lu:", millis(), static_cast<unsigned long>(type));
-    printBytes(frame, size, size);
-    ++writes;
-    const bool success = writer->writeValue(frame, size, true);
-    Serial.println(success ? "TX aceite pelo GATT" : "TX falhou no GATT");
-    return success;
+    if (slot == 3) {
+        if (details.cabinet) return State::On;
+        return details.cabinetName[0] || lastCabinet ? State::Off : State::Empty;
+    }
+    const int fx = fxIndex(slot);
+    if (!details.models[fx]) return State::Empty;
+    if (!details.bypassKnown) return State::Unknown;
+    return details.enabled & (1u << fx) ? State::On : State::Off;
 }
 
-void requestState() {
-    // StateRequest { action: READ }; includes preset names in the response.
-    const uint8_t request[] = {0x08, 0x03};
-    stateRequestedAt = millis();
-    sendFrame(nano::StateRequest, request, sizeof(request));
+void scheduleState(bool full = false, uint32_t delayMs = 180) {
+    stateFull |= full;
+    stateDue = millis() + delayMs;
 }
 
 void pollState() {
-    if (!ready || !stateDue || int32_t(millis() - stateDue) < 0) return;
-    if (stateAttempts >= 2) {
-        stateDue = 0;
-        Serial.printf("RX 2 sem estado completo (notificações=%u)\n", notifications.load());
+    if (stateDeadline && int32_t(millis() - stateDeadline) >= 0) {
+        stateDeadline = 0;
+        Serial.println("RX 2 timeout");
+        if (phase != Phase::Verifying && preset < 0 && initialRetries++ < 1) scheduleState(true);
+    }
+    if (!connected || !stateDue || stateDeadline || int32_t(millis() - stateDue) < 0) return;
+    const uint8_t request[] = {0x08, 0x03, 0x18, 1, 0x20, 1, 0x28, 1};
+    if (!transport::send(nano::StateRequest, request, stateFull ? 2 : sizeof(request), Access::Read)) return;
+    stateAskedAt = millis();
+    stateDue = 0;
+    stateFull = false;
+    stateDeadline = millis() + RequestTimeoutMs;
+}
+
+void abandonEditor() {
+    editSlot = editPreset = -1;
+    values[0] = 0;
+    valueCount = 0;
+    changedParams = sliderPending = 0;
+    reverting = false;
+    // Keep an outstanding read associated with its original slot until it answers or times out.
+}
+
+void updatePreset(int index) {
+    if (index == preset) return;
+    preset = index;
+    detailsKnown = false;
+    details = {};
+    lastCapture = lastCabinet = 0;
+    abandonEditor();
+    if (page == Page::Parameters || page == Page::Name || page == Page::Confirm) page = Page::Performance;
+}
+
+void finish(Operation op, const char* result) {
+    operation = Operation::None;
+    phase = Phase::Idle;
+    message = result;
+    page = op == Operation::Load ? Page::Performance : Page::Save;
+    Serial.println(result);
+}
+
+void adoptState(const nano::Event& e) {
+    ++count2;
+    const bool expected = stateDeadline != 0;
+    if (expected) stateDeadline = 0;
+    if (e.hz >= 400 && e.hz <= 480) referenceHz = e.hz;
+    muted = e.muted;
+    // An older reply can arrive after a physical or pending preset change.
+    const bool current = (loadTarget < 0 || e.presetIndex == loadTarget) &&
+        (!lastPhysicalPresetAt || e.presetIndex == preset ||
+         (expected && int32_t(stateAskedAt - lastPhysicalPresetAt) >= 0));
+    if (current) {
+        transport::setUserContext(e.presetEpoch);
+        updatePreset(e.presetIndex);
+        details = e.details;
+        if (details.capture && details.bank) lastCapture = 5 * (details.bank - 1) + details.capture;
+        if (details.cabinet) lastCabinet = details.cabinet;
+        detailsKnown = true;
+        if (loadTarget == preset) loadTarget = -1;
+        if (editSlot == 2 && editPreset == preset && !changedParams && !sliderPending && !parameterToken) {
+            for (unsigned i = 0; i < 6; ++i) values[i] = originals[i] = details.controls[i] / 255.0f;
+        }
+    }
+    Serial.printf("RX 2 preset=%02u nome=\"%s\" banco=%u capture=%u cab=%u FX=%02x dirty=%u bytes=%u nomes=%u\n",
+                  e.presetIndex + 1, e.presetName, e.details.bank, e.details.capture, e.details.cabinet,
+                  e.details.enabled, e.details.dirty, unsigned(e.bodyLength), e.hasNames);
+
+    if (phase != Phase::Verifying || !expected) return;
+    if (operation == Operation::Load && e.presetIndex == target) finish(operation, "PRESET CARREGADO");
+    if (operation == Operation::Save && e.presetIndex == source) {
+        finish(operation, e.details.dirty ? "GRAVACAO NAO CONFIRMADA" : "SAVED");
+    }
+    if ((operation == Operation::Copy || operation == Operation::Rename) && e.hasNames) {
+        if (operation == Operation::Rename && !renameAccepted) return;
+        const bool ok = namesKnown && !strcmp(names[target], pendingName);
+        finish(operation, ok ? (operation == Operation::Copy ? "SAVED" : "RENAMED") : "NOME NAO CONFIRMADO");
+    }
+}
+
+void event(const nano::Event& e) {
+    if (!e.valid) {
+        if (e.type == nano::StateResponse) Serial.printf("RX 2 invalido (%u bytes)\n", unsigned(e.bodyLength));
         return;
     }
-    ++stateAttempts;
-    requestState();
-    stateDue = millis() + 8000;
-}
-
-void applyPreset(const nano::Event& event) {
-    if (presetIndex != event.presetIndex) presetName[0] = 0;
-    presetIndex = event.presetIndex;
-    if (event.presetName[0]) strlcpy(presetName, event.presetName, sizeof(presetName));
-}
-
-void logMeter(const nano::Event& event) {
-    Serial.printf("[%lu ms] RX 128 #%u nota=%s cents=%+.2f centrado=%d campo6=%d descodificado=%d |",
-                  static_cast<unsigned long>(event.receivedAt), count128,
-                  event.note[0] ? event.note : "-", event.cents, event.centered,
-                  event.deviationValid, event.valid);
-    printBytes(event.sample, std::min(event.bodyLength, sizeof(event.sample)), event.bodyLength);
-}
-
-void apply(const nano::Event& event) {
-    if (event.type == nano::TunerMetering) {
-        ++count128;
-        last128 = event.receivedAt;
-        reading = event;
-        reading.valid = event.valid && event.note[0];
-        if (reading.valid) ++valid128;
-        if (!modeKnown && reading.valid) tunerMode = true;
-        if (waitingAfterPreset) {
-            waitingAfterPreset = false;
-            Serial.printf("PRESET RX 128 após %lu ms",
-                          static_cast<unsigned long>(event.receivedAt - presetAt));
-            if (hadMeterBeforePreset) {
-                Serial.printf("; intervalo entre 128=%lu ms",
-                              static_cast<unsigned long>(event.receivedAt - lastBeforePreset));
+    switch (e.type) {
+        case nano::StateResponse:
+            if (e.hasNames && transport::takeCatalogue(names)) namesKnown = true;
+            adoptState(e);
+            break;
+        case nano::PresetChange: {
+            transport::setUserContext(e.presetEpoch);
+            ++count29;
+            lastPhysicalPresetAt = e.receivedAt;
+            updatePreset(e.presetIndex);
+            modeKnown = true;
+            tunerMode = false;
+            pitch.valid = false;
+            loadTarget = -1;
+            const uint8_t ack[] = {0x20, 1};
+            transport::send(nano::PresetAck, ack, sizeof(ack), Access::Protocol);
+            scheduleState(false, 280);
+            if (phase == Phase::Confirm || (phase != Phase::Idle && operation != Operation::Load &&
+                (source != preset || operation == Operation::Save))) {
+                finish(operation, "PRESET MUDOU - CONFIRMACAO CANCELADA");
+                page = Page::Performance;
             }
-            Serial.println();
-            logMeter(event);
-        } else if (traceAll || count128 <= 8 || count128 % 50 == 0 || !event.valid) {
-            logMeter(event);
+            if (operation == Operation::Load && phase == Phase::Verifying && preset == target) finish(operation, "PRESET CARREGADO");
+            Serial.printf("RX 29 preset=%02d nome=\"%s\"\n", preset + 1, names[preset]);
+            break;
         }
+        case nano::PresetAck:
+            if (operation == Operation::Load && phase != Phase::Idle && !e.ok) {
+                loadTarget = -1;
+                finish(operation, "PRESET RECUSADO");
+            }
+            break;
+        case nano::TunerMode: {
+            ++count127;
+            const bool wasTuner = tunerMode;
+            modeKnown = true;
+            lastTunerModeAt = e.receivedAt;
+            tunerMode = e.mode == 1;
+            pitch.valid = false;
+            if (e.hz >= 400 && e.hz <= 480) referenceHz = e.hz;
+            muted = e.muted >= 0 ? e.muted : tunerMode ? 0 : muted;
+            if (!tunerMode && wasTuner) page = Page::Performance;
+            Serial.printf("RX 127 modo=%d mute=%d ref=%.1f\n", e.mode, muted, referenceHz);
+            break;
+        }
+        case nano::TunerMetering:
+            ++count128;
+            pitch = e;
+            pitch.valid = e.note[0] != 0;
+            if (!modeKnown && pitch.valid) tunerMode = true;
+            if (trace || count128 <= 4 || count128 % 50 == 0) {
+                Serial.printf("RX 128 #%u nota=%s cents=%+.2f centrado=%u\n",
+                              count128, e.note, e.cents, e.centered);
+            }
+            break;
+        case nano::DirtyChanged:
+            details.dirty = e.details.dirty;
+            break;
+        case nano::FxResponse:
+        case nano::CabResponse:
+            if (parameterRequestSlot < 0 ||
+                (e.type == nano::CabResponse) != (parameterRequestSlot == 3) ||
+                (e.slot >= 0 && e.type == nano::FxResponse && e.slot != fxIndex(parameterRequestSlot))) break;
+            if (editSlot == parameterRequestSlot && editPreset == preset && e.count) {
+                valueCount = e.count;
+                memcpy(values, e.parameters, sizeof(values));
+                memcpy(originals, e.parameters, sizeof(originals));
+                Serial.printf("RX %lu slot=%d parametros=%u\n", static_cast<unsigned long>(e.type), editSlot, valueCount);
+            }
+            parameterRequestSlot = -1;
+            break;
+        case nano::RenameResponse:
+            if (operation == Operation::Rename && phase != Phase::Idle) {
+                renameAccepted = e.ok;
+                if (!e.ok) finish(operation, "RENAME RECUSADO");
+                else if (phase == Phase::Verifying) scheduleState(true, 400);
+            }
+            break;
+        case nano::Value: case nano::Selector: case nano::Bypass: case nano::FxType:
+        case nano::FxValue: case nano::CabSetting:
+            if (!parameterToken && !sliderPending && (e.type != nano::FxValue && e.type != nano::CabSetting)) {
+                scheduleState(false, 250);
+            }
+            break;
+        default: break;
+    }
+}
+
+void updateLink() {
+    const bool now = transport::connected();
+    const unsigned generation = transport::generation();
+    if (connected == now && generation == linkGeneration) return;
+    connected = now;
+    transport::setUserContext(0);
+    linkGeneration = generation;
+    preset = -1;
+    namesKnown = detailsKnown = false;
+    memset(names, 0, sizeof(names));
+    details = {};
+    pitch = {};
+    modeKnown = tunerMode = false;
+    muted = -1;
+    referenceHz = 0;
+    lastCapture = lastCabinet = initialRetries = 0;
+    count29 = 0;
+    stateDue = stateDeadline = stateAskedAt = lastPhysicalPresetAt = 0;
+    stateFull = false;
+    parameterRequestSlot = -1;
+    parameterToken = tunerToken = 0;
+    lastTunerModeAt = 0;
+    loadTarget = -1;
+    abandonEditor();
+    if (phase != Phase::Idle) finish(operation, "LIGACAO INTERROMPIDA");
+    if (now) scheduleState(true, 300);
+    else if (page != Page::Settings && page != Page::Calibrate) page = Page::Performance;
+}
+
+void processResults() {
+    transport::Result r;
+    while (transport::result(r)) {
+        if (tunerToken && r.token == tunerToken) {
+            tunerToken = 0;
+            if (r.ok) {
+                if (!lastTunerModeAt || int32_t(lastTunerModeAt - tunerAskedAt) < 0) {
+                    if (tunerMode != requestedTunerMode) pitch.valid = false;
+                    tunerMode = requestedTunerMode;
+                    modeKnown = !tunerMode;
+                    if (!tunerMode) page = Page::Performance;
+                }
+                scheduleState(false, 500);
+            }
+        }
+        if (parameterToken && r.token == parameterToken) {
+            parameterToken = 0;
+            if (!r.ok) {
+                message = "ESCRITA DE PARAMETRO RECUSADA";
+                sliderPending = 0;
+                reverting = false;
+                Serial.println(message);
+            } else if (reverting && !sliderPending) {
+                reverting = false;
+                changedParams = 0;
+                scheduleState(false, 400);
+            }
+        }
+        if (phase != Phase::Writing || r.token != activeToken) continue;
+        if (!r.ok) {
+            loadTarget = -1;
+            finish(operation, "ESCRITA BLE RECUSADA");
+            continue;
+        }
+        phase = Phase::Verifying;
+        if (operation == Operation::Rename && !renameAccepted) continue;
+        scheduleState(operation == Operation::Copy || operation == Operation::Rename, 450);
+    }
+    if (parameterRequestSlot >= 0 && int32_t(millis() - parameterDeadline) >= 0) parameterRequestSlot = -1;
+    if ((phase == Phase::Writing || phase == Phase::Verifying) && int32_t(millis() - operationDeadline) >= 0) {
+        loadTarget = -1;
+        finish(operation, "OPERACAO NAO CONFIRMADA");
+    }
+}
+
+void openBrowser() {
+    browserReturn = page;
+    firstPreset = constrain(preset - 2, 0, 59);
+    page = Page::Browser;
+}
+
+void requestLoad(int index, bool confirmed = false) {
+    if (!allowUser() || !detailsKnown || index < 0 || index >= 64 ||
+        (phase != Phase::Idle && !confirmed)) return;
+    if (index == preset) {
+        page = Page::Performance;
         return;
     }
-    if (event.type == nano::TunerMode) {
-        ++count127;
-        Serial.printf("[%lu ms] RX 127 #%u tunerMode=%d liveTuner=%d muted=%d ref=%.2f descodificado=%d |",
-                      static_cast<unsigned long>(event.receivedAt), count127, event.mode,
-                      event.live, event.muted, event.hz, event.valid);
-        printBytes(event.sample, std::min(event.bodyLength, sizeof(event.sample)), event.bodyLength);
-        reading.valid = false;
-    }
-    if (!event.valid) {
-        if (event.type == nano::StateResponse) {
-            Serial.printf("RX 2 inválido (%u bytes)\n", static_cast<unsigned>(event.bodyLength));
-        }
+    if (details.dirty && !confirmed) {
+        operation = Operation::Load;
+        phase = Phase::Confirm;
+        target = index;
+        source = preset;
+        pendingName[0] = 0;
+        message = "Descartar as alteracoes do preset atual?";
+        page = Page::Confirm;
         return;
     }
-    if (std::isfinite(event.hz) && event.hz >= 400 && event.hz <= 480) referenceHz = event.hz;
-    if (event.muted >= 0) mute = event.muted;
-    else if (event.type == nano::TunerMode && event.mode == 1) mute = 0;
-    if (event.type == nano::TunerMode) {
-        // The Nano may omit a false tunerMode in its notification.
-        modeKnown = true;
-        tunerMode = event.mode == 1;
-    }
-    if (event.type == nano::StateResponse) {
-        stateDue = 0;
-        if (!presetAt || int32_t(stateRequestedAt - presetAt) > 0 ||
-            presetIndex == event.presetIndex) {
-            applyPreset(event);
-        } else if (!presetName[0] && stateAttempts < 2) {
-            stateDue = millis() + 200;
-        }
-        Serial.printf("RX 2 preset=%02u nome=\"%s\" ref=%.2f muted=%d bytes=%u\n",
-                      event.presetIndex + 1, event.presetName, event.hz, event.muted,
-                      static_cast<unsigned>(event.bodyLength));
-    }
-    if (event.type == nano::PresetChange) {
-        ++count29;
-        waitingAfterPreset = tunerMode;
-        modeKnown = true;
-        tunerMode = false;
-        applyPreset(event);
-        reading.valid = false;
-        presetAt = event.receivedAt;
-        lastBeforePreset = last128;
-        hadMeterBeforePreset = last128 != 0;
-        Serial.printf("[%lu ms] RX 29 preset físico %02u nome=\"%s\" RX128 antes=%u\n",
-                      static_cast<unsigned long>(presetAt), event.presetIndex + 1, presetName, count128);
-        draw();
-        const uint8_t ack[] = {0x20, 0x01};
-        sendFrame(nano::PresetAck, ack, sizeof(ack));
-    }
+    uint8_t payload[50];
+    const size_t size = command::preset(index, details.assignments, payload);
+    activeToken = nextToken();
+    if (!transport::send(nano::PresetChange, payload, size, Access::User, activeToken)) return;
+    loadTarget = index;
+    target = index;
+    source = preset;
+    operation = Operation::Load;
+    phase = Phase::Writing;
+    operationDeadline = millis() + 9000;
+    page = Page::Performance;
 }
 
-void pollEvents() {
-    if (!ready) return;
-    if (dropped.exchange(0) != 0) {
-        xQueueReset(incoming);
-        reading.valid = false;
-        mute = -1;
-        referenceHz = 0;
-        Serial.println("RX fila cheia; dados intermédios descartados");
+void toggleSlot(int slot) {
+    if (!allowUser() || !detailsKnown || phase != Phase::Idle) return;
+    const auto state = slotState(slot);
+    if (state != panel::State::On && state != panel::State::Off) return;
+    const bool on = state == panel::State::On;
+    bool sent = false;
+    if (slot == 2 || slot == 3) {
+        if (!on && !(slot == 2 ? lastCapture : lastCabinet)) return;
+        const uint8_t selector = slot == 3 ? 3 : on ? 1 : 4;
+        const uint8_t value = on ? 0 : slot == 3 ? lastCabinet : lastCapture - 1;
+        const uint8_t payload[] = {0x18, selector, 0x20, value};
+        sent = transport::send(nano::Selector, payload, sizeof(payload), Access::User);
+    } else {
+        const uint8_t payload[] = {8, 1, 0x18, uint8_t(4 + fxIndex(slot)), 0x20, uint8_t(on)};
+        sent = transport::send(nano::Bypass, payload, sizeof(payload), Access::User);
     }
-    nano::Event event;
-    while (client->isConnected() && xQueueReceive(incoming, &event, 0) == pdTRUE) apply(event);
+    if (sent) scheduleState();
 }
 
-void help() {
-    Serial.println("Comandos: status | lcd | lcdid | trace on/off | state");
-    Serial.println("  tunerMode 0/1 | liveTuner 0/1 | muted 0/1  (envia só esse campo)");
-    Serial.println("  tuner <mode 0/1> <live 0/1> <mute 0/1>  (mensagem completa se mode=1)");
-    Serial.println("127: -1 indica campo omitido. As escritas de teste podem alterar o modo ou silenciar a saída.");
-}
-
-void status() {
-    const uint32_t now = millis();
-    const long age = last128 ? static_cast<long>(now - last128) : -1;
-    Serial.printf("[%lu ms] STATUS BLE=%s ligações=%u scans=%u RX127=%u RX128=%u válidas=%u RX29=%u TX=%u idade128=%ld ms actual=%d ref=%.2f MUTE=%d heap=%u min=%u\n",
-                  millis(), linkText, connections, scans, count127, count128, valid128, count29,
-                  writes, age, readingFresh(now), referenceHz, mute,
-                  ESP.getFreeHeap(), ESP.getMinFreeHeap());
-    Serial.printf("UI=%s preset=%d nome=\"%s\" notificações=%u\n",
-                  !ready ? "BLE" : tunerMode ? "AFINADOR" : "PERFORMANCE",
-                  presetIndex + 1, presetName, notifications.load());
-    if (waitingAfterPreset) {
-        Serial.printf("PRESET sem novo RX 128 há %lu ms\n", static_cast<unsigned long>(now - presetAt));
-    }
-}
-
-bool isBit(const char* token) {
-    return token && (token[0] == '0' || token[0] == '1') && token[1] == 0;
-}
-
-void command(char* line) {
-    char* rest;
-    const char* name = strtok_r(line, " \t", &rest);
-    if (!name) return;
-    const char* a = strtok_r(nullptr, " \t", &rest);
-    const char* b = strtok_r(nullptr, " \t", &rest);
-    const char* c = strtok_r(nullptr, " \t", &rest);
-    const char* extra = strtok_r(nullptr, " \t", &rest);
-    if (!a) {
-        if (!strcmp(name, "help")) return help();
-        if (!strcmp(name, "status")) return status();
-        if (!strcmp(name, "lcd")) return screen::test();
-        if (!strcmp(name, "lcdid")) return screen::identify();
-        if (!strcmp(name, "state")) {
-            requestState();
-            return;
-        }
-    }
-    if (!strcmp(name, "trace") && a && !b && (!strcmp(a, "on") || !strcmp(a, "off"))) {
-        traceAll = !strcmp(a, "on");
-        Serial.printf("RX 128 trace=%s\n", a);
+void openEditor(int slot) {
+    if (!allowUser() || !detailsKnown || phase != Phase::Idle || parameterRequestSlot >= 0 || parameterToken ||
+        sliderPending) return;
+    if (slotState(slot) != panel::State::On) return;
+    if (slot != 2 && slot != 3 && !modelFor(slot)) return;
+    editSlot = slot;
+    editPreset = preset;
+    firstParam = valueCount = 0;
+    changedParams = 0;
+    message = "";
+    page = Page::Parameters;
+    if (slot == 2) {
+        for (unsigned i = 0; i < 6; ++i) values[i] = originals[i] = details.controls[i] / 255.0f;
+        valueCount = 6;
         return;
     }
+    const uint8_t fx[] = {8, 3, 0x18, uint8_t(fxIndex(slot))};
+    const uint8_t cab[] = {0x18, 0, 0x20, uint8_t(details.cabinet - 1)};
+    if (transport::send(slot == 3 ? nano::CabRead : nano::FxRead, slot == 3 ? cab : fx, 4, Access::Read)) {
+        parameterRequestSlot = slot;
+        parameterDeadline = millis() + 3500;
+    }
+}
 
+unsigned editorCount() {
+    const auto* model = modelFor(editSlot);
+    return model ? min(unsigned(model->param_count), unsigned(valueCount)) : valueCount;
+}
+
+void setSlider(unsigned row, int x) {
+    if (!allowUser() || reverting || editPreset != preset || row >= 3 || phase != Phase::Idle) return;
+    const unsigned i = firstParam + row;
+    if (i >= editorCount()) return;
+    float value = constrain((x - 15) / 289.0f, 0.0f, 1.0f);
+    const auto* model = modelFor(editSlot);
+    if (model && model->params[i].kind == NANO_PARAM_ENUM && model->params[i].option_count > 1) {
+        const auto steps = model->params[i].option_count - 1;
+        value = roundf(value * steps) / steps;
+    }
+    if (fabsf(value - values[i]) < 0.003f) return;
+    values[i] = value;
+    sliderPending |= 1u << i;
+    changedParams |= 1u << i;
+}
+
+void pollSliders() {
+    if (!sliderPending || parameterToken || !allowUser() || editPreset != preset ||
+        millis() - sliderAt < SliderIntervalMs) return;
+    const unsigned i = __builtin_ctz(sliderPending);
     uint8_t payload[11];
-    size_t size = 0;
-    if (!strcmp(name, "tuner") && isBit(a) && isBit(b) && isBit(c) && !extra) {
-        payload[size++] = 0x20;
-        payload[size++] = a[0] - '0';
-        if (a[0] == '1') {
-            const float hz = referenceHz > 0 ? referenceHz : 440.0f;
-            Serial.printf("DIAG ref enviada=%.1f Hz (%s)\n", hz, referenceHz > 0 ? "observada" : "valor por omissão");
-            payload[size++] = 0x2d;
-            memcpy(payload + size, &hz, sizeof(hz));
-            size += sizeof(hz);
-            payload[size++] = 0x30;
-            payload[size++] = b[0] - '0';
-            payload[size++] = 0x38;
-            payload[size++] = c[0] - '0';
-        } else if (b[0] != '0' || c[0] != '0') {
-            Serial.println("Para desligar: tuner 0 0 0");
-            return;
-        }
-    } else if (isBit(a) && !b) {
-        if (!strcmp(name, "tunerMode")) payload[size++] = 0x20;
-        if (!strcmp(name, "liveTuner")) payload[size++] = 0x30;
-        if (!strcmp(name, "muted")) payload[size++] = 0x38;
-        if (size) payload[size++] = a[0] - '0';
+    const size_t n = command::parameter(editSlot, i, values[i], payload);
+    const uint32_t type = editSlot == 2 ? nano::Value : editSlot == 3 ? nano::CabSetting : nano::FxValue;
+    const uint16_t token = nextToken();
+    if (!transport::send(type, payload, n, Access::User, token)) return;
+    parameterToken = token;
+    sliderPending &= ~(1u << i);
+    sliderAt = millis();
+}
+
+void confirmSave(Operation op, int index) {
+    if (index < 0 || !allowUser()) return;
+    source = preset;
+    target = index;
+    operation = op;
+    phase = Phase::Confirm;
+    message = op == Operation::Rename ? "Confirmar mudanca de nome?" : "Confirmar substituicao deste preset?";
+    page = Page::Confirm;
+}
+
+bool validName(int index) {
+    const size_t length = strlen(pendingName);
+    if (length < 4 || pendingName[0] == ' ' || pendingName[length - 1] == ' ') return false;
+    for (int i = 0; i < 64; ++i) {
+        if (i != index && !strcasecmp(pendingName, names[i])) return false;
     }
-    if (!size) {
-        Serial.println("Comando inválido. Escreva help.");
+    return true;
+}
+
+void commit() {
+    if (!allowUser() || source != preset || phase != Phase::Confirm || stateDeadline ||
+        sliderPending || parameterToken) return;
+    if (operation == Operation::Load) return requestLoad(target, true);
+    if (!namesKnown || !validName(target) || !detailsKnown) return;
+    // A normal save is verifiable when the Nano reports a dirty preset before the write.
+    if (operation == Operation::Save && !details.dirty) {
+        finish(operation, "SEM ALTERACOES POR GRAVAR");
         return;
     }
-    reading.valid = false;
-    draw();
-    sendFrame(nano::TunerMode, payload, size);
+    const bool rename = operation == Operation::Rename;
+    uint8_t payload[nano::MaxCommand];
+    const size_t n = command::name(target, pendingName, rename, payload);
+    activeToken = nextToken();
+    if (!n || !transport::send(rename ? nano::Rename : nano::SavePreset, payload, n, Access::User, activeToken)) return;
+    renameAccepted = false;
+    phase = Phase::Writing;
+    stateDue = 0;
+    stateFull = false;
+    operationDeadline = millis() + 12500;
+    message = "A AGUARDAR O NANO";
+}
+
+void tunerCommand(bool on, float hz, bool mute) {
+    if (!allowUser() || phase != Phase::Idle || tunerToken || (on && (hz < 400 || hz > 480))) return;
+    uint8_t payload[11];
+    const size_t size = command::tuner(on, hz, mute, payload);
+    const uint16_t token = nextToken();
+    if (!transport::send(nano::TunerMode, payload, size, Access::User, token)) return;
+    tunerToken = token;
+    tunerAskedAt = millis();
+    requestedTunerMode = on;
+}
+
+void setBrightness(int x) {
+    brightness = constrain((x - 72) * 100 / 231, 10, 100);
+    panel::brightness(brightness);
+}
+
+void saveBrightness() {
+    if (prefsReady) prefs.putUChar("bright", brightness);
+}
+
+void beginCalibration() {
+    calibrationStep = 0;
+    page = Page::Calibrate;
+}
+
+void calibrationTap(Point p) {
+    calibrationPoints[calibrationStep++] = p;
+    if (calibrationStep < 4) return;
+    if (touch::calibrate(calibrationPoints, calibration)) {
+        calibrated = true;
+        if (prefsReady) prefs.putBytes("touch", &calibration, sizeof(calibration));
+        page = Page::Settings;
+        message = "Touch calibrado";
+        Serial.println(message);
+    } else {
+        Serial.println("Calibracao invalida - repetir as quatro cruzes");
+        calibrationStep = 0;
+    }
+}
+
+Page activePage() {
+    if (tunerMode && page != Page::Calibrate && page != Page::Settings) return Page::Tuner;
+    return page;
+}
+
+int footerHit(Point p) {
+    for (int i = 0; i < 4; ++i) {
+        if (panel::footer(i).contains(p)) return i;
+    }
+    return -1;
+}
+
+void click(Point p, uint32_t held) {
+    const Page current = activePage();
+    const int key = footerHit(p);
+    if (p.y < 36 && current != Page::Calibrate && phase == Phase::Idle) {
+        message = "";
+        page = Page::Settings;
+        return;
+    }
+    switch (current) {
+        case Page::Performance:
+            if (p.y >= 57 && p.y < 142) return openBrowser();
+            if (key == 0 || key == 1) requestLoad((preset + (key == 0 ? 63 : 1)) % 64);
+            if (key == 2) page = Page::Signal;
+            if (key == 3) {
+                // Initial entry requests audible tuning. Later adjustments use reported settings.
+                tunerCommand(true, referenceHz, false);
+            }
+            break;
+        case Page::Tuner:
+            if (key == 0) tunerCommand(false, 0, false);
+            if (key == 1 && muted >= 0) {
+                const int hz = lroundf(referenceHz) + (held >= 500 ? -1 : 1);
+                tunerCommand(true, constrain(hz, 400, 480), muted != 0);
+            }
+            if (key == 2 && muted >= 0) tunerCommand(true, referenceHz, muted == 0);
+            break;
+        case Page::Browser:
+            if (key == 0) page = browserReturn;
+            if (key == 1) firstPreset = max(0, firstPreset - 5);
+            if (key == 2) firstPreset = min(59, firstPreset + 5);
+            for (int row = 0; row < 5; ++row) {
+                if (!panel::listRow(row).contains(p)) continue;
+                const int index = firstPreset + row;
+                if (operation == Operation::Copy && browserReturn == Page::Save) {
+                    if (index != preset && allowUser()) {
+                        target = index;
+                        pendingName[0] = 0;
+                        page = Page::Name;
+                    }
+                } else {
+                    requestLoad(index);
+                }
+            }
+            if (key == 0 && operation == Operation::Copy) operation = Operation::None;
+            break;
+        case Page::Signal:
+            if (key == 0) page = Page::Performance;
+            if (key == 3 && allowUser()) { page = Page::Save; message = ""; }
+            for (int slot = 0; slot < 7; ++slot) {
+                if (!panel::chainRow(slot).contains(p)) continue;
+                if (held >= 500) openEditor(slot);
+                else toggleSlot(slot);
+            }
+            break;
+        case Page::Parameters:
+            if (key == 0 && !sliderPending && !parameterToken) {
+                abandonEditor();
+                page = Page::Signal;
+            }
+            if (key == 1 && allowUser() && changedParams) {
+                memcpy(values, originals, sizeof(values));
+                sliderPending = changedParams;
+                reverting = true;
+            }
+            if (key == 2 && editorCount() > 3) firstParam = firstParam + 3 < editorCount() ? firstParam + 3 : 0;
+            if (key == 3 && allowUser() && !sliderPending && !parameterToken) {
+                abandonEditor();
+                page = Page::Save;
+                message = "";
+            }
+            break;
+        case Page::Save:
+            if (key == 0) { operation = Operation::None; page = Page::Signal; }
+            if (key == 1 && allowUser() && namesKnown && preset >= 0 && names[preset][0]) {
+                strlcpy(pendingName, names[preset], sizeof(pendingName));
+                confirmSave(Operation::Save, preset);
+            }
+            if (key == 2 && allowUser() && namesKnown) {
+                operation = Operation::Copy;
+                openBrowser();
+            }
+            if (key == 3 && allowUser() && namesKnown && preset >= 0) {
+                operation = Operation::Rename;
+                target = preset;
+                // Start blank so the on-screen ASCII keyboard never splits UTF-8.
+                pendingName[0] = 0;
+                page = Page::Name;
+            }
+            break;
+        case Page::Name: {
+            size_t length = strlen(pendingName);
+            for (unsigned i = 0; panel::Keys[i] && length < sizeof(pendingName) - 1; ++i) {
+                if (!panel::key(i).contains(p)) continue;
+                pendingName[length++] = panel::Keys[i];
+                pendingName[length] = 0;
+                break;
+            }
+            if (key == 0) { operation = Operation::None; page = Page::Save; }
+            if (key == 1 && length) pendingName[length - 1] = 0;
+            if (key == 3) {
+                if (validName(target)) confirmSave(operation, target);
+                else message = "4+ carateres, nome unico, sem espacos nas pontas";
+            }
+            break;
+        }
+        case Page::Confirm:
+            if (key == 0 && phase == Phase::Confirm) {
+                page = operation == Operation::Load ? Page::Performance : Page::Save;
+                operation = Operation::None;
+                phase = Phase::Idle;
+                message = "";
+            }
+            if (key == 3) commit();
+            break;
+        case Page::Settings:
+            if (key == 0) { page = Page::Performance; message = ""; }
+            if (Rect{10, 67, 146, 34}.contains(p)) transport::reconnect();
+            if (Rect{164, 67, 146, 34}.contains(p)) {
+                if (!stageLock || held >= 800) {
+                    stageLock = !stageLock;
+                    transport::setStageLock(stageLock);
+                    if (stageLock) sliderPending = 0;
+                    message = stageLock ? "Stage Lock ativo" : "Controlos desbloqueados";
+                } else message = "Manter premido para desbloquear";
+            }
+            if (Rect{10, 108, 146, 34}.contains(p)) beginCalibration();
+            if (Rect{164, 108, 146, 34}.contains(p)) {
+                static char diag[49];
+                snprintf(diag, sizeof(diag), "BLE RX %u   HEAP %u KB", transport::received(), ESP.getFreeHeap() / 1024);
+                message = diag;
+            }
+            if (Rect{72, 144, 231, 34}.contains(p)) { setBrightness(p.x); saveBrightness(); }
+            break;
+        case Page::Calibrate:
+            break;
+    }
+}
+
+void pollTouch() {
+    Point raw;
+    const uint32_t now = millis();
+    if (touch::sample(raw)) {
+        rawLast = raw;
+        lastContact = now;
+        const Point p = calibrated ? touch::toScreen(raw, calibration) : Point{};
+        touchLast = p;
+        if (!touchDown) {
+            touchDown = true;
+            touchStart = p;
+            downAt = now;
+            touchDragged = false;
+        }
+        if (abs(touchStart.y - p.y) >= 14 || abs(touchStart.x - p.x) >= 14) touchDragged = true;
+        if (calibrated && activePage() == Page::Parameters && touchStart.y >= 93 && touchStart.y < 198) {
+            const unsigned row = (touchStart.y - 93) / 35;
+            if ((touchStart.y - 93) % 35 >= 13) setSlider(row, p.x);
+        }
+        if (calibrated && page == Page::Settings && Rect{72,144,231,34}.contains(touchStart)) setBrightness(p.x);
+        return;
+    }
+    if (!touchDown || now - lastContact < 35) return;
+    touchDown = false;
+    const auto held = lastContact - downAt;
+    if (held < 30) return;
+    if (page == Page::Calibrate) return calibrationTap(rawLast);
+    if (!calibrated) {
+        if (held >= 1000) beginCalibration();
+        return;
+    }
+    if (activePage() == Page::Browser && touchStart.y >= 59 && touchStart.y < 201 &&
+        abs(touchStart.y - touchLast.y) >= 18) {
+        int delta = (touchStart.y - touchLast.y) / 20;
+        if (!delta) delta = touchStart.y > touchLast.y ? 1 : -1;
+        firstPreset = constrain(firstPreset + delta, 0, 59);
+        return;
+    }
+    if (page == Page::Settings && Rect{72,144,231,34}.contains(touchStart)) return saveBrightness();
+    if (!touchDragged) click(touchLast, held);
+}
+
+void parameterLabel(unsigned i, char (&number)[28]) {
+    const auto* model = modelFor(editSlot);
+    const float position = values[i];
+    if (model) {
+        const auto& p = model->params[i];
+        if (p.kind == NANO_PARAM_ENUM && p.options && p.option_count) {
+            int option = lroundf(position * (p.option_count - 1));
+            const char* label = p.options;
+            while (option-- && label) {
+                label = strchr(label, '\n');
+                if (label) ++label;
+            }
+            if (label) {
+                const char* end = strchr(label, '\n');
+                snprintf(number, sizeof(number), "%.*s", end ? int(end - label) : int(strlen(label)), label);
+                return;
+            }
+        }
+        const float value = p.min + (p.max - p.min) * powf(position, p.skew > 0 ? 1.0f / p.skew : 1.0f);
+        snprintf(number, sizeof(number), "%.*f %s", constrain(p.decimals, 0, 3), value, p.unit);
+    } else if (editSlot == 3) {
+        constexpr float unity = 0.66212219f;
+        if (i == 0) snprintf(number, sizeof(number), "%.1f dB", position <= unity ?
+            position / unity * 96 - 96 : (position - unity) / (1 - unity) * 12);
+        if (i == 1) snprintf(number, sizeof(number), "%.0f Hz", 20 + 780 * position);
+        if (i == 2) snprintf(number, sizeof(number), "%.0f Hz", 1000 + 19000 * position);
+    } else {
+        const int raw = lroundf(position * 255);
+        if (i == 5) snprintf(number, sizeof(number), "%.1f dB", raw <= 128 ?
+            raw / 128.0f * 24 - 24 : (raw - 128) / 127.0f * 12);
+        else snprintf(number, sizeof(number), "%d / 255", raw);
+    }
+}
+
+void draw() {
+    panel::View v;
+    v.page = activePage();
+    v.link = transport::status();
+    v.connected = connected;
+    v.locked = stageLock;
+    v.modified = details.dirty || changedParams;
+    v.preset = preset;
+    v.name = preset >= 0 ? names[preset] : "";
+    v.bank = detailsKnown ? details.bank : 0;
+    for (int i = 0; i < 7; ++i) {
+        v.slots[i].state = slotState(i);
+        v.slots[i].name = slotName(i);
+    }
+    v.tunerValid = connected && pitch.valid && millis() - pitch.receivedAt < TunerExpiryMs;
+    v.note = pitch.note;
+    v.cents = pitch.cents;
+    v.centered = pitch.centered || (v.tunerValid && fabsf(pitch.cents) <= 2.0f);
+    v.hz = referenceHz;
+    v.muted = muted;
+    v.names = names;
+    v.namesKnown = namesKnown;
+    v.firstPreset = firstPreset;
+    v.firstParam = firstParam;
+    v.paramCount = editorCount();
+    v.message = message;
+    v.confirmTitle = operation == Operation::Load ? "CONFIRMAR MUDANCA" :
+                     operation == Operation::Rename ? "CONFIRMAR RENAME" : "CONFIRMAR SUBSTITUICAO";
+    v.pendingName = pendingName;
+    v.brightness = brightness;
+    v.calibrationStep = calibrationStep;
+    char numeric[3][28] = {};
+    char heading[96];
+    if (v.page == Page::Parameters && editSlot >= 0) {
+        v.heading = slotName(editSlot);
+        const auto* model = modelFor(editSlot);
+        for (unsigned row = 0; row < 3 && firstParam + row < v.paramCount; ++row) {
+            const unsigned i = firstParam + row;
+            parameterLabel(i, numeric[row]);
+            v.params[row].label = model ? model->params[i].name : editSlot == 2 ? captureLabels[i] : cabinetLabels[i];
+            v.params[row].number = numeric[row];
+            v.params[row].position = values[i];
+        }
+    } else if (v.page == Page::Confirm || v.page == Page::Save) {
+        const int index = v.page == Page::Confirm ? target : preset;
+        if (index >= 0) snprintf(heading, sizeof(heading), "%02d  %s", index + 1, names[index]);
+        else strlcpy(heading, "Preset indisponivel", sizeof(heading));
+        v.heading = heading;
+    }
+    panel::render(v);
+}
+
+void serialCommand(const char* line) {
+    if (!strcmp(line, "status")) {
+        unsigned nameCount = 0;
+        if (namesKnown) for (const auto& name : names) nameCount += name[0] != 0;
+        Serial.printf("STATUS v%s BLE=%d ligacoes=%u preset=%02d nome=\"%s\" bancoCAP=%u FX=%02x dados=%u lock=%u RX2=%u RX29=%u RX127=%u RX128=%u nomes=%u tela=%u heap=%u min=%u\n",
+            Version, connected, linkGeneration, preset + 1, preset >= 0 ? names[preset] : "", details.bank,
+            details.enabled, transport::received(), stageLock, count2, count29, count127, count128, nameCount, unsigned(activePage()),
+            ESP.getFreeHeap(), ESP.getMinFreeHeap());
+    } else if (!strcmp(line, "state")) {
+        if (phase == Phase::Idle) scheduleState(true, 1);
+    } else if (!strcmp(line, "lcdid")) {
+        panel::identify();
+    } else if (!strcmp(line, "calibrate")) {
+        if (phase == Phase::Idle) beginCalibration();
+    } else if (!strcmp(line, "trace on") || !strcmp(line, "trace off")) {
+        trace = !strcmp(line, "trace on");
+    } else if (!strcmp(line, "touch")) {
+        Serial.printf("TOUCH calibrated=%u raw=%d,%d x=%d y=%d\n", calibrated,
+                      rawLast.x, rawLast.y, touchLast.x, touchLast.y);
+    } else {
+        Serial.println("Comandos: status | state | lcdid | calibrate | touch | trace on/off");
+    }
 }
 
 void pollSerial() {
     static char line[80];
-    static size_t length = 0;
-    static bool overflow = false;
+    static unsigned length;
     while (Serial.available()) {
         const int ch = Serial.read();
         if (ch == '\r' || ch == '\n') {
-            if (overflow) Serial.println("Comando demasiado longo");
-            else if (length) {
+            if (length) {
                 line[length] = 0;
-                command(line);
+                serialCommand(line);
+                length = 0;
             }
-            length = 0;
-            overflow = false;
-        } else if (length < sizeof(line) - 1) {
-            if (ch >= 32 || ch == '\t') line[length++] = ch;
-        } else {
-            overflow = true;
+        } else if (length + 1 < sizeof(line) && ch >= 32) {
+            line[length++] = ch;
         }
     }
 }
@@ -439,55 +894,43 @@ void pollSerial() {
 
 void setup() {
     Serial.begin(115200);
-    Serial.printf("\nNEOCORTEX Fase 01 | ESP32 rev %u | %u MHz | flash %u B\n",
-                  ESP.getChipRevision(), ESP.getCpuFreqMHz(), ESP.getFlashChipSize());
-    screen::begin();
-    candidates = xQueueCreate(1, sizeof(ble_addr_t));
-    incoming = xQueueCreate(32, sizeof(nano::Event));
-    if (!candidates || !incoming || !NimBLEDevice::init("NeoCortex")) {
-        Serial.println("BLE falhou ao iniciar");
-        linkText = "BLE | ERRO";
-        while (true) {
-            draw();
-            delay(100);
+    Serial.printf("\nNEOCORTEX v%s | ESP32 rev %u | %u MHz | flash %u B\n",
+                  Version, ESP.getChipRevision(), ESP.getCpuFreqMHz(), ESP.getFlashChipSize());
+    panel::begin();
+    prefsReady = prefs.begin("neocortex", false);
+    if (prefsReady) {
+        brightness = constrain(prefs.getUChar("bright", 85), 10, 100);
+        if (prefs.isKey("touch") && prefs.getBytesLength("touch") == sizeof(calibration)) {
+            calibrated = prefs.getBytes("touch", &calibration, sizeof(calibration)) == sizeof(calibration) &&
+                         abs(calibration.xRight - calibration.xLeft) > 1600 &&
+                         abs(calibration.yBottom - calibration.yTop) > 1200;
         }
     }
-    if (!NimBLEDevice::setCustomGapHandler(onGapEvent)) {
-        Serial.println("BLE falhou ao registar notificações");
-        linkText = "BLE | ERRO";
-        while (true) {
-            draw();
-            delay(100);
-        }
-    }
-    NimBLEDevice::setMTU(247);
-    NimBLEDevice::setSecurityAuth(true, false, true);
-    client = NimBLEDevice::createClient();
-    if (!client) {
-        Serial.println("BLE falhou ao criar cliente");
-        linkText = "BLE | ERRO";
-        while (true) {
-            draw();
-            delay(100);
-        }
-    }
-    client->setClientCallbacks(&clientCallbacks, false);
-    client->setConnectTimeout(5000);
-    client->setConnectionParams(12, 12, 0, 400);
-    scan = NimBLEDevice::getScan();
-    scan->setScanCallbacks(&scanCallbacks);
-    scan->setActiveScan(true);
-    scan->setInterval(100);
-    scan->setWindow(60);
-    scan->setMaxResults(0);
-    help();
+    panel::brightness(brightness);
+    touch::begin();
+    if (!calibrated) Serial.println("TOUCH manter premido 1 segundo para iniciar calibracao");
+    transport::begin();
+    Serial.println("STAGE LOCK ativo no arranque");
 }
 
 void loop() {
-    pollLink();
-    pollEvents();
-    draw();
+    updateLink();
+    if (connected) {
+        if (transport::overflow()) {
+            pitch.valid = false;
+            scheduleState(true);
+        }
+        processResults();
+        nano::Event e;
+        while (transport::read(e)) event(e);
+    }
+    pollTouch();
+    pollSliders();
     pollState();
     pollSerial();
-    delay(10);
+    if (millis() - lastFrame >= 30) {
+        draw();
+        lastFrame = millis();
+    }
+    delay(5);
 }

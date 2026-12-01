@@ -1,8 +1,6 @@
-# NeoCortex — Fase 01
+# NeoCortex v0.2
 
-Controlador para ESP32 CYD que escuta as notificações BLE do afinador do Nano Cortex. O ecrã apresenta a nota e o desvio recebidos. Apaga a leitura ao fim de 750 ms sem uma amostra válida, quando a nota vem vazia, ao mudar de preset e ao perder a ligação. A referência e o mute ficam em branco até o Nano reportar o estado nesta ligação. O indicador MUTE mostra a opção de mute do afinador comunicada pelo Nano. A saída da guitarra deve ser verificada durante o ensaio físico.
-
-Em Performance Mode, o CYD mostra o número e o nome do preset activo. Ao abrir o afinador no Nano, o CYD muda para o ecrã de afinação e mantém-no visível durante o silêncio. Ao sair do afinador, regressa ao preset. O Nano continua a controlar a selecção do modo.
+Controlador autónomo para o Neural DSP Nano Cortex, no ESP32 CYD. O firmware mostra o preset activo em Performance e acompanha o modo de afinação do Nano. O ponto de recuperação anterior à v0.2 está na tag local `checkpoint-v0.1`.
 
 ## Compilar e gravar
 
@@ -12,30 +10,31 @@ pio run -e cyd-st7789 -t upload
 pio device monitor -p /dev/ttyUSB0 -b 115200 --eol LF --echo --filter send_on_enter
 ```
 
-O perfil padrão é `cyd-st7789`, com rotação horizontal 320 × 240, ordem BGR, inversão desligada e SPI a 40 MHz. Para um CYD ILI9341, compilar e gravar com `pio run -e cyd-ili9341 -t upload`. O XPT2046 fica sem uso nesta fase. Os pinos seguem o [perfil CYD2USB do projecto ESP32-Cheap-Yellow-Display](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/DisplayConfig/CYD2USB/User_Setup.h).
+O perfil padrão é `cyd-st7789`, com rotação horizontal 320 × 240, ordem BGR, inversão desligada e SPI a 40 MHz. O perfil alternativo `cyd-ili9341` compila para placas com esse controlador. O CYD deste projecto devolveu o ID SPI `81 81 B3`. O XPT2046 usa o seu barramento separado com CLK 25, MOSI 32, MISO 39, CS 33 e IRQ 36. [Perfil CYD2USB](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/DisplayConfig/CYD2USB/User_Setup.h) · [Pinos do CYD](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display/blob/main/PINS.md)
 
-No monitor, `lcd` apresenta durante cinco segundos uma moldura branca e quatro quadrados (vermelho, verde, azul, branco). `lcdid` volta a ler os registos 04 e D3 pelo SPI. Este CYD devolveu a assinatura `81 81 B3`, documentada para a variante ST7789. Confirmar também a orientação e as cores no ecrã. [Ficha técnica ST7789V, leitura SPI](https://dl.espressif.com/dl/schematics/ST7789V_SPEC_V1.0.pdf#page=58) · [Leituras no CYD ST7789](https://github.com/ShanukJ/cyd-starlink/blob/main/docs/hardware/esp32-2432s028-st7789.md)
+## Utilização
 
-## Protocolo BLE
+1. **Primeiro toque.** Mantém o ecrã premido durante um segundo, larga e toca nas quatro cruzes pela ordem apresentada. A calibração fica guardada no CYD. Também podes iniciá-la em Settings ou pelo monitor com `calibrate`.
+2. **Stage Lock.** Arranca ligado. Toca no cabeçalho para abrir Settings. Mantém o botão Stage Lock premido para desbloquear. Um toque no botão volta a bloquear. O lock impede que o CYD mude presets, active o afinador, altere parâmetros ou grave. A leitura BLE e os comandos efectuados no próprio Nano continuam activos.
+3. **Performance.** Toca no cartão para abrir o browser de 64 posições. Desliza verticalmente ou usa UP/DOWN. PREV/NEXT percorrem as posições em círculo. O banco indicado é o banco de captures reportado pelo Nano. A cadeia segue PRE1, PRE2, Capture, Cabinet, POST1, POST2 e POST3.
+4. **Tuner.** A entrada e saída físicas abrem e fecham automaticamente o ecrã do afinador. Com o Stage Lock desbloqueado, TUNER pede a entrada com mute desligado. EXIT fecha o afinador. Um toque na frequência acrescenta 1 Hz e uma pressão longa retira 1 Hz. MUTE alterna o estado reportado. Durante o silêncio a última nota expira após 750 ms e aparece SEM SINAL.
+5. **Editor.** Em EDIT, toca numa fila para alternar o bypass. Mantém a fila de um modelo activo premida para abrir os parâmetros. MORE percorre grupos de três. CANCEL envia os valores lidos ao abrir o editor. BACK regressa à cadeia com as alterações em memória no Nano. Alguns slots desligados exigem activação antes de o Nano devolver os seus parâmetros. Capture/Cabinet só podem ser reactivados pelo CYD depois de o selector dessa posição ter sido recebido no mesmo preset.
+6. **Gravação.** Em SAVE, confirma o destino. Para SAVE AS, escolhe outro slot e escreve um nome único. Para RENAME, escreve o novo nome. O teclado do CYD aceita caracteres ASCII. O objectivo do CANCEL no ecrã de confirmação é sair antes de enviar a operação. Cada gravação ou substituição exige uma confirmação explícita.
+7. **Settings.** O cabeçalho abre os controlos de reconexão, brilho, Stage Lock, calibração e diagnóstico. O brilho fica guardado no CYD. O diagnóstico série aceita `status`, `state`, `lcdid`, `touch`, `calibrate` e `trace on/off`.
 
-- Descoberta por nome ou pelos serviços A002/A003, no formato curto ou no formato completo da base Bluetooth. O firmware procura C304/C305 no mesmo serviço, subscreve C305 e tenta restabelecer a ligação automaticamente após uma quebra.
-- O enquadramento usa dois bytes de cabeçalho, payload Protobuf e um tipo de mensagem de 32 bits em little-endian no fim. O receptor limita a remontagem a 24 KiB para acomodar a lista de presets e as mensagens curtas.
-- **1 → 2** — após subscrever C305, o CYD pede o estado para obter o índice activo (campo 13) e os nomes dos presets (18, registos com o nome no campo 1). O comando `state` repete esta leitura. Os nomes são guardados em RAM durante a ligação.
-- **127** — campos 4 `tunerMode`, 5 `baseFrequency` (float32, Hz), 6 `liveTuner`, 7 `muted`. O valor `-1` no log indica um campo booleano omitido. Quando o Nano anuncia o afinador ligado, o mute omitido equivale a falso, como no controlador de referência.
-- **128** — campos 4 nota (texto), 5 desvio em cents (float32 ou float64), 6 `isDeviationValid`, 7 centrado. O editor de referência usa a presença da nota devido à falta de fiabilidade do campo 6. Um desvio zero pode chegar omitido, com a nota presente. O cursor tem escala de −50 a +50, e o valor numérico mantém o desvio recebido.
-- **29 → 30** — quando o Nano anuncia uma mudança física de preset, o CYD responde com a confirmação documentada no editor e no controlador. O Nano aguarda esta confirmação para concluir a mudança. O CYD não inicia mudanças nem grava presets.
-- A ligação inicial e a reconexão subscrevem notificações e pedem o estado em modo de leitura. As escritas 127 do afinador só são activadas pela porta série.
+## Comunicação e confirmação
 
-Implementações MIT de Dominik Schmidt, com o aviso de licença preservado em [LICENSES/DrD85-MIT.txt](LICENSES/DrD85-MIT.txt).
+- No arranque, o CYD subscreve C305 e pede o catálogo através de StateRequest (1). Usa StateResponse (2) para obter os nomes, o preset e os dados da cadeia. Um estado maior do que o limite de remontagem de 24 KiB é descartado.
+- As mensagens 29/30 sincronizam selecções iniciadas no Nano ou no CYD. A tarefa BLE gere descoberta, GATT e reconexão em segundo plano. As escritas são bloqueadas pelo Stage Lock e por mudanças de contexto do preset.
+- As mensagens 127/128 controlam a apresentação do afinador original. A curva do indicador usa o desvio recebido. A nota deixa de estar válida quando a notificação vem vazia, quando o modo muda ou quando a ligação cai.
+- Os controlos de bypass, edição e leitura usam os formatos das referências. O editor agrega movimentos do mesmo parâmetro e espaça escritas em pelo menos 60 ms, com uma escrita de slider em voo.
+- SAVE no slot actual é confirmado por uma leitura posterior do slot activo com as alterações já gravadas. SAVE AS é confirmado pelo nome único devolvido no catálogo do destino. RENAME exige a resposta 112 de sucesso e o novo nome no catálogo. Timeout ou discrepância dão uma operação não confirmada.
 
-- [Controlador — nano_link.c](https://github.com/DrD85/nano-cortex-controller/blob/59d9200f3868ba6ce3528459d8d36c9108ccc5b1/main/nano_link.c) e [nano_state.c](https://github.com/DrD85/nano-cortex-controller/blob/59d9200f3868ba6ce3528459d8d36c9108ccc5b1/main/nano_state.c)
+Os comandos e a tabela de modelos aproveitam implementações MIT de Dominik Schmidt. O aviso está em [LICENSES/DrD85-MIT.txt](LICENSES/DrD85-MIT.txt).
+
+- [Controlador — nano_link.c](https://github.com/DrD85/nano-cortex-controller/blob/59d9200f3868ba6ce3528459d8d36c9108ccc5b1/main/nano_link.c) · [nano_state.c](https://github.com/DrD85/nano-cortex-controller/blob/59d9200f3868ba6ce3528459d8d36c9108ccc5b1/main/nano_state.c) · [modelos](https://github.com/DrD85/nano-cortex-controller/blob/59d9200f3868ba6ce3528459d8d36c9108ccc5b1/main/fx_models.c)
 - [Editor — index.html](https://github.com/DrD85/nano-cortex-editor/blob/6a9b5719226c38aaebd8671272c2baf9525871d5/index.html)
 
-## Ensaio com o Nano Cortex
+## Ensaio físico
 
-1. Ligar o Nano em Performance Mode, desligar o Cortex Cloud e aguardar `notificações activas`. Confirmar se o ecrã apresenta o preset correcto. Mudar de preset no Nano e observar `RX 29` e a actualização do nome e número. Para medir a escuta do afinador em Performance Mode, tocar durante 15–30 segundos sem abrir o afinador. Executar `status` antes e depois. `RX128` indica o número de mensagens, `válidas` conta as mensagens descodificadas com nota e `TX` conta as escritas C304.
-2. Para um controlo positivo, abrir fisicamente o afinador no Nano com mute desligado e tocar. Observar `RX 127`, `RX 128` e o ecrã. Se apenas chegar 127, registar o resultado passivo e experimentar `tuner 1 0 0` com o afinador já aberto. É a resposta que o editor envia quando o afinador é aberto no Nano, com o mute desligado. `trace on` regista todas as mensagens 128 processadas, com os bytes do corpo. `trace off` volta a registar as primeiras oito, cada 50.ª, erros de descodificação e a primeira amostra após uma mudança de preset.
-3. Voltar a Performance Mode entre ensaios. `tunerMode 1`, `liveTuner 0` e `muted 0` exercitam cada campo isoladamente. Verificar o modo no próprio Nano, a saída da guitarra e o contador 128 depois de cada comando. A aceitação GATT confirma a escrita e o comportamento dos campos isolados permanece experimental.
-4. Comparar `tuner 1 0 0` e `tuner 1 1 0` em condições iguais, enviando `tuner 0 0 0` entre ensaios. O primeiro inclui `liveTuner=0` e `muted=0` e o segundo é o arranque completo usado pelo editor e pode tirar o Nano de Performance Mode. A referência enviada é a última observada ou 440 Hz por omissão. A resposta ao comando `state` também inclui a referência de afinação e a opção de mute (campos 46 e 63).
-5. Se o Nano emitir 128 em Performance Mode, continuar a tocar enquanto se muda de preset fisicamente. O log `PRESET` mede o intervalo entre as notificações 128 antes e depois do 29. Confirmar também se a saída de guitarra se manteve audível. Se a transmissão parar, `status` indica há quanto tempo se aguarda uma nova amostra após o preset.
-6. Desligar e voltar a ligar o Nano. Verificar a limpeza da leitura, a nova subscrição, o contador `ligações` e a leitura do preset activo.
+Com Stage Lock ligado e o Cortex Cloud desligado, confirma no CYD o preset activo, o catálogo e a cadeia. Muda o preset no próprio Nano, abre o afinador, toca uma nota, espera que desapareça e sai do afinador. Para testar o touch, calibra e verifica se o browser e Settings respondem. Os testes de bypass, sliders, SAVE, SAVE AS e RENAME exigem desbloqueio explícito e um preset que o utilizador aceite alterar ou substituir.
