@@ -16,6 +16,7 @@ using panel::Page;
 using panel::Point;
 using panel::Rect;
 using transport::Access;
+using transport::DeviceAction;
 
 constexpr uint32_t TunerExpiryMs = 750;
 constexpr uint32_t SliderIntervalMs = 60;
@@ -30,6 +31,10 @@ touch::Calibration calibration;
 Point calibrationPoints[4];
 uint8_t calibrationStep;
 bool calibrated, prefsReady;
+device::View bluetooth;
+device::Address selectedDevice;
+char aliasDraft[device::AliasSize];
+uint8_t firstDevice;
 bool stageLock = true;
 uint8_t brightness = 85;
 Page page = Page::Performance;
@@ -327,7 +332,8 @@ void updateLink() {
     abandonEditor();
     if (phase != Phase::Idle) finish(operation, "LIGACAO INTERROMPIDA");
     if (now) scheduleState(true, 300);
-    else if (page != Page::Settings && page != Page::Calibrate) page = Page::Performance;
+    else if (page != Page::Settings && page != Page::Calibrate &&
+             page != Page::Bluetooth && page != Page::Alias) page = Page::Performance;
 }
 
 void processResults() {
@@ -572,7 +578,8 @@ void calibrationTap(Point p) {
 }
 
 Page activePage() {
-    if (tunerMode && page != Page::Calibrate && page != Page::Settings) return Page::Tuner;
+    if (tunerMode && page != Page::Calibrate && page != Page::Settings &&
+        page != Page::Bluetooth && page != Page::Alias) return Page::Tuner;
     return page;
 }
 
@@ -581,6 +588,60 @@ int footerHit(Point p) {
         if (panel::footer(i).contains(p)) return i;
     }
     return -1;
+}
+
+void bluetoothClick(Point p, int key, uint32_t held) {
+    if (key == 0) { page = Page::Settings; message = ""; return; }
+    if (key == 1) firstDevice = max(0, firstDevice - 3);
+    if (key == 2) firstDevice = min(max(0, int(bluetooth.count) - 3), firstDevice + 3);
+    if (key == 3 && device::stable(bluetooth.saved.identity)) {
+        strlcpy(aliasDraft, bluetooth.saved.alias, sizeof(aliasDraft));
+        message = "";
+        page = Page::Alias;
+        return;
+    }
+    for (unsigned row = 0; row < 3; ++row) {
+        if (firstDevice + row < bluetooth.count && panel::deviceRow(row).contains(p)) {
+            selectedDevice = bluetooth.found[firstDevice + row].address;
+            return;
+        }
+    }
+    if (panel::bluetoothAction(0, 0).contains(p)) {
+        firstDevice = 0;
+        selectedDevice = {};
+        transport::manage(DeviceAction::Scan);
+    }
+    if (panel::bluetoothAction(0, 1).contains(p)) {
+        transport::manage(DeviceAction::Connect, selectedDevice, nullptr,
+                          device::kind(selectedDevice) == device::AddressKind::Invalid);
+    }
+    if (panel::bluetoothAction(0, 2).contains(p)) transport::manage(DeviceAction::Disconnect);
+    if (panel::bluetoothAction(1, 0).contains(p)) transport::manage(DeviceAction::AutoReconnect);
+    if (panel::bluetoothAction(1, 1).contains(p)) transport::manage(DeviceAction::Release);
+    if (panel::bluetoothAction(1, 2).contains(p)) {
+        if (held >= 800) {
+            selectedDevice = {};
+            transport::manage(DeviceAction::Forget);
+            message = "";
+        } else message = "Manter premido para esquecer";
+    } else message = "";
+}
+
+void aliasClick(Point p, int key) {
+    size_t length = strlen(aliasDraft);
+    if (key == 0) { page = Page::Bluetooth; message = ""; return; }
+    if (key == 1 && length) aliasDraft[--length] = 0;
+    if (key == 3 && transport::manage(DeviceAction::Alias, {}, aliasDraft)) {
+        page = Page::Bluetooth;
+        message = "";
+        return;
+    }
+    for (unsigned i = 0; panel::Keys[i] && length + 1 < sizeof(aliasDraft); ++i) {
+        if (!panel::key(i).contains(p)) continue;
+        aliasDraft[length] = panel::Keys[i];
+        aliasDraft[length + 1] = 0;
+        return;
+    }
 }
 
 void click(Point p, uint32_t held) {
@@ -699,7 +760,12 @@ void click(Point p, uint32_t held) {
             break;
         case Page::Settings:
             if (key == 0) { page = Page::Performance; message = ""; }
-            if (Rect{10, 67, 146, 34}.contains(p)) transport::reconnect();
+            if (Rect{10, 67, 146, 34}.contains(p)) {
+                selectedDevice = {};
+                firstDevice = 0;
+                message = "";
+                page = Page::Bluetooth;
+            }
             if (Rect{164, 67, 146, 34}.contains(p)) {
                 if (!stageLock || held >= 800) {
                     stageLock = !stageLock;
@@ -717,6 +783,12 @@ void click(Point p, uint32_t held) {
             if (Rect{72, 144, 231, 34}.contains(p)) { setBrightness(p.x); saveBrightness(); }
             break;
         case Page::Calibrate:
+            break;
+        case Page::Bluetooth:
+            bluetoothClick(p, key, held);
+            break;
+        case Page::Alias:
+            aliasClick(p, key);
             break;
     }
 }
@@ -825,7 +897,10 @@ void draw() {
     v.message = message;
     v.confirmTitle = operation == Operation::Load ? "CONFIRMAR MUDANCA" :
                      operation == Operation::Rename ? "CONFIRMAR RENAME" : "CONFIRMAR SUBSTITUICAO";
-    v.pendingName = pendingName;
+    v.pendingName = v.page == Page::Alias ? aliasDraft : pendingName;
+    v.bluetooth = &bluetooth;
+    v.selected = selectedDevice;
+    v.firstDevice = firstDevice;
     v.brightness = brightness;
     v.calibrationStep = calibrationStep;
     char numeric[3][28] = {};
@@ -849,7 +924,49 @@ void draw() {
     panel::render(v);
 }
 
+void bluetoothSerial(const char* line) {
+    transport::deviceView(bluetooth);
+    if (!strcmp(line, "scan")) transport::manage(DeviceAction::Scan);
+    else if (!strcmp(line, "disconnect")) transport::manage(DeviceAction::Disconnect);
+    else if (!strcmp(line, "release")) transport::manage(DeviceAction::Release);
+    else if (!strcmp(line, "auto")) transport::manage(DeviceAction::AutoReconnect);
+    else if (!strcmp(line, "forget confirm")) transport::manage(DeviceAction::Forget);
+    else if (!strcmp(line, "connect")) transport::manage(DeviceAction::Connect, {}, nullptr, true);
+    else if (!strncmp(line, "connect ", 8)) {
+        char* end;
+        const long number = strtol(line + 8, &end, 10);
+        if (*end || number < 1 || size_t(number) > bluetooth.count) {
+            Serial.println("BLE indice indisponivel");
+            return;
+        }
+        transport::manage(DeviceAction::Connect, bluetooth.found[number - 1].address);
+    } else if (!strncmp(line, "alias ", 6)) {
+        transport::manage(DeviceAction::Alias, {}, line + 6);
+    } else if (!strcmp(line, "list")) {
+        if (device::stable(bluetooth.saved.identity)) {
+            char address[18];
+            device::format(bluetooth.saved.identity, address);
+            Serial.printf("BLE ASSOCIADO %s tipo=%s bond=%u alias=\"%s\" serial=%s\n",
+                          address, device::kindName(bluetooth.saved.identity), bluetooth.saved.bonded,
+                          bluetooth.saved.alias, bluetooth.saved.serial[0] ? bluetooth.saved.serial : "indisponivel");
+        } else Serial.println("BLE SEM ASSOCIACAO");
+        Serial.printf("BLE auto=%u release=%u ligado=%u procura=%u encontrados=%u | %s\n",
+                      bluetooth.saved.autoReconnect, bluetooth.saved.released, bluetooth.connected,
+                      bluetooth.scanning, unsigned(bluetooth.count), bluetooth.message);
+        for (size_t i = 0; i < bluetooth.count; ++i) {
+            const auto& d = bluetooth.found[i];
+            char address[18];
+            device::format(d.address, address);
+            Serial.printf("BLE %u | %s | %s | %d dBm | %s\n",
+                          unsigned(i + 1), d.name, address, d.rssi, device::kindName(d.address));
+        }
+    } else {
+        Serial.println("bt scan | list | connect [n] | disconnect | forget confirm | auto | release | alias <nome>");
+    }
+}
+
 void serialCommand(const char* line) {
+    if (!strncmp(line, "bt ", 3)) return bluetoothSerial(line + 3);
     if (!strcmp(line, "status")) {
         unsigned nameCount = 0;
         if (namesKnown) for (const auto& name : names) nameCount += name[0] != 0;
@@ -869,7 +986,7 @@ void serialCommand(const char* line) {
         Serial.printf("TOUCH calibrated=%u raw=%d,%d x=%d y=%d\n", calibrated,
                       rawLast.x, rawLast.y, touchLast.x, touchLast.y);
     } else {
-        Serial.println("Comandos: status | state | lcdid | calibrate | touch | trace on/off");
+        Serial.println("Comandos: status | state | lcdid | calibrate | touch | trace on/off | bt help");
     }
 }
 
@@ -915,6 +1032,7 @@ void setup() {
 
 void loop() {
     updateLink();
+    transport::deviceView(bluetooth);
     if (connected) {
         if (transport::overflow()) {
             pitch.valid = false;

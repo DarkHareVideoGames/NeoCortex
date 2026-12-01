@@ -300,7 +300,7 @@ void settings(const View& v) {
     if (changed(1, hash(8 + 256 * v.locked, v.message))) {
         tft.fillRect(0, 41, 320, 157, Background);
         title("SETTINGS", v);
-        button({10, 67, 146, 34}, "RECONNECT BLE");
+        button({10, 67, 146, 34}, "BLUETOOTH");
         button({164, 67, 146, 34}, v.locked ? "STAGE LOCK ON" : "STAGE LOCK OFF", true,
                v.locked ? Amber : White);
         button({10, 108, 146, 34}, "TOUCH CAL");
@@ -314,6 +314,60 @@ void settings(const View& v) {
         tft.fillRect(72, 152, 231 * v.brightness / 100, 13, Red);
     }
     footerButtons("BACK", "", "", "");
+}
+
+void bluetooth(const View& v) {
+    if (!v.bluetooth) return;
+    const auto& bt = *v.bluetooth;
+    const bool saved = device::stable(bt.saved.identity);
+    const char* message = v.message[0] ? v.message : bt.message;
+    uint32_t headingSignature = hash(15 + bt.connected + 2 * bt.saved.bonded + 4 * saved, message);
+    headingSignature = hash(headingSignature, bt.saved.alias[0] ? bt.saved.alias : bt.saved.name);
+    if (changed(1, headingSignature)) {
+        tft.fillRect(0, 40, 320, 42, Background);
+        title("BLUETOOTH", v);
+        char identity[18];
+        device::format(bt.saved.identity, identity);
+        char headline[65];
+        const char* name = bt.saved.alias[0] ? bt.saved.alias : bt.saved.name[0] ? bt.saved.name : "Nano Cortex";
+        if (saved) {
+            snprintf(headline, sizeof(headline), "%.24s %s%s", name, identity, bt.saved.bonded ? " BOND" : "");
+        } else strlcpy(headline, "Sem dispositivo associado", sizeof(headline));
+        fitted(headline, {10, 58, 300, 9}, bt.connected ? Green : White, Background);
+        fitted(message, {10, 70, 300, 9}, Quiet, Background);
+    }
+    for (unsigned row = 0; row < 3; ++row) {
+        const unsigned index = v.firstDevice + row;
+        const Rect r = deviceRow(row);
+        if (index >= bt.count) {
+            if (changed(2 + row, 0)) tft.fillRect(r.x, r.y, r.w, r.h, Background);
+            continue;
+        }
+        const auto& entry = bt.found[index];
+        const bool selected = device::sameAdvertised(entry.address, v.selected);
+        const bool associated = device::sameStable(entry.address, bt.saved.identity);
+        char address[18], meta[38];
+        device::format(entry.address, address);
+        snprintf(meta, sizeof(meta), "%s   %d dBm", address, entry.rssi);
+        const char* name = associated && bt.saved.alias[0] ? bt.saved.alias :
+                           entry.name[0] ? entry.name : "Nano Cortex (sem nome)";
+        if (!changed(2 + row, hash(hash(73 + selected + 2 * associated, name), meta))) continue;
+        tft.fillRect(r.x, r.y, r.w, r.h, Panel);
+        tft.fillRect(r.x, r.y, 3, r.h, selected ? Red : associated ? Green : Rule);
+        fitted(name, {17, int16_t(r.y + 3), 280, 9}, White, Panel);
+        fitted(meta, {17, int16_t(r.y + 13), 280, 9}, Quiet, Panel);
+    }
+    if (changed(7, 9 + bt.scanning + 2 * bt.saved.released + 4 * bt.saved.autoReconnect +
+                    8 * bt.connected + 16 * saved)) {
+        button(bluetoothAction(0, 0), bt.scanning ? "A PROCURAR" : "SCAN", !bt.saved.released);
+        button(bluetoothAction(0, 1), "CONNECT", !bt.saved.released && !bt.connected);
+        button(bluetoothAction(0, 2), "DISCONNECT", bt.connected || bt.scanning);
+        button(bluetoothAction(1, 0), bt.saved.autoReconnect ? "AUTO ON" : "AUTO OFF", true,
+               bt.saved.autoReconnect ? Green : Quiet);
+        button(bluetoothAction(1, 1), bt.saved.released ? "RESUME BLE" : "RELEASE BLE");
+        button(bluetoothAction(1, 2), "FORGET DEVICE", saved);
+    }
+    footerButtons("BACK", "UP", "DOWN", "ALIAS", 7 | (saved ? 8 : 0));
 }
 
 void savePage(const View& v) {
@@ -333,7 +387,7 @@ void savePage(const View& v) {
 
 void keyboard(const View& v) {
     if (firstFrame) {
-        title("NOME DO PRESET", v);
+        title(v.page == Page::Alias ? "NOME LOCAL DO DISPOSITIVO" : "NOME DO PRESET", v);
         for (unsigned i = 0; Keys[i]; ++i) {
             char label[] = {Keys[i] == ' ' ? '_' : Keys[i], 0};
             button(key(i), label);
@@ -345,7 +399,7 @@ void keyboard(const View& v) {
         tft.fillRect(10, 191, 300, 12, Background);
         fitted(v.message, {10, 192, 300, 9}, Amber, Background);
     }
-    footerButtons("CANCEL", "APAGAR", "", "CONTINUAR");
+    footerButtons("CANCEL", "APAGAR", "", v.page == Page::Alias ? "GUARDAR" : "CONTINUAR");
 }
 
 void readRegister(uint8_t command, uint8_t (&bytes)[4]) {
@@ -416,8 +470,9 @@ void render(const View& v) {
             break;
         case Page::Parameters: parameters(v); break;
         case Page::Settings: settings(v); break;
+        case Page::Bluetooth: bluetooth(v); break;
         case Page::Save: case Page::Confirm: savePage(v); break;
-        case Page::Name: keyboard(v); break;
+        case Page::Name: case Page::Alias: keyboard(v); break;
         case Page::Calibrate:
             if (changed(1, 7 + v.calibrationStep)) {
                 tft.fillRect(0, 41, 320, 199, Background);

@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include "NanoProtocol.h"
+#include "DeviceIdentity.h"
 
 namespace transport {
 
@@ -22,7 +23,10 @@ unsigned generation();
 unsigned received();
 unsigned overflow();
 const char* status();
-void reconnect();
+enum class DeviceAction : uint8_t { Scan, Connect, Disconnect, Forget, AutoReconnect, Release, Alias };
+bool manage(DeviceAction action, const device::Address& address = {},
+            const char* alias = nullptr, bool useSaved = false);
+bool deviceView(device::View& view);
 void setStageLock(bool locked);
 void setUserContext(unsigned epoch);
 

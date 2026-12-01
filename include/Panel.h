@@ -1,10 +1,11 @@
 #pragma once
 
 #include <Arduino.h>
+#include "DeviceIdentity.h"
 
 namespace panel {
 
-enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm };
+enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm, Bluetooth, Alias };
 enum class State : uint8_t { Unknown, Empty, Off, On };
 
 struct Slot {
@@ -46,6 +47,9 @@ struct View {
     const char* pendingName = "";
     uint8_t brightness = 85;
     uint8_t calibrationStep = 0;
+    const device::View* bluetooth = nullptr;
+    device::Address selected;
+    uint8_t firstDevice = 0;
 };
 
 struct Point {
@@ -64,6 +68,10 @@ inline Rect footer(unsigned column) { return {int16_t(8 + 77 * column), 204, 73,
 inline Rect listRow(unsigned row) { return {10, int16_t(66 + 27 * row), 300, 25}; }
 inline Rect signalSlot(unsigned slot) { return {int16_t(9 + 43 * slot), 146, 41, 40}; }
 inline Rect chainRow(unsigned slot) { return {10, int16_t(64 + 19 * slot), 300, 18}; }
+inline Rect deviceRow(unsigned row) { return {10, int16_t(82 + 24 * row), 300, 23}; }
+inline Rect bluetoothAction(unsigned row, unsigned col) {
+    return {int16_t(10 + 101 * col), int16_t(155 + 24 * row), 98, 22};
+}
 inline Point corner(unsigned step) {
     return {int16_t(step & 1 ? 295 : 24), int16_t(step & 2 ? 214 : 59)};
 }
