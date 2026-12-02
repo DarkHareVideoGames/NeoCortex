@@ -1,5 +1,7 @@
 # NeoCortex v0.2
 
+Para editar visualmente os ecrãs do ESP32 CYD, usa o [NEO UI DESIGNER](designer/README.md).
+
 Controlador autónomo para o Neural DSP Nano Cortex, no ESP32 CYD. O firmware mostra o preset activo em Performance e acompanha o modo de afinação do Nano. O ponto de recuperação anterior à v0.2 está na tag local `checkpoint-v0.1`.
 
 ## Compilar e gravar

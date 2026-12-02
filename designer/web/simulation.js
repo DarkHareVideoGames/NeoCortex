@@ -1,0 +1,184 @@
+const slots = ['PRE1', 'PRE2', 'CAP', 'CAB', 'POST1', 'POST2', 'POST3'];
+const models = ['Compressor', 'Overdrive', 'Brit 800', 'Vintage 4×12', 'Chorus', 'Delay', 'Hall Reverb'];
+const presetNames = ['Studio Clean', 'Glass Chorus', 'Velvet Drive', 'Ambient Bloom',
+  'Warm Crunch', 'Night Lead', 'Tape Echo', 'Midnight Drive', 'Ocean Reverb'];
+const number = n => String(n).padStart(2, '0');
+const name = n => presetNames[n - 1] ?? `Preset ${number(n)}`;
+const limit = (n, min, max) => Math.min(max, Math.max(min, n));
+
+export const notes = ['A', 'A#', 'B', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#'];
+export const effects = slots.map((slot, i) => `${slot} · ${models[i]}`);
+export const sim = {
+  preset: 8, note: 'A', cents: 0, signal: true, connected: true, dirty: false,
+  locked: false, effect: 0, active: [true, false, true, true, false, true, false],
+  values: [0.62, 0.46, 0.28], parameterPage: 0, muted: false, frequency: 440,
+  brightness: 85, firstPreset: 6, firstDevice: 0, browserReturn: 'Performance',
+  saved: true, scanning: false, auto: true, release: false, selected: 0, alias: '',
+  message: '', draft: '', confirm: '', target: 8, calibrate: 0, copy: false
+};
+
+export function reading(key, i, screen) {
+  const valid = sim.signal && sim.connected;
+  const centered = valid && Math.abs(sim.cents) <= 2;
+  const deviceName = sim.alias || 'Nano Cortex';
+  const listNumber = sim.firstPreset + i + 1;
+  const param = sim.parameterPage * 3 + i;
+  const device = sim.firstDevice + i;
+  const ok = active => ({text: '', number: 0, active, present: true});
+  const data = (text, value = 0, active = false, present = true) => ({text, number: value, active, present});
+  switch (key) {
+    case 'preset.name': return data(name(sim.preset));
+    case 'preset.number': return data(number(sim.preset), sim.preset, true);
+    case 'preset.bank': return data('BANCO CAP 2', 2, true);
+    case 'preset.known': case 'preset.named': return ok(true);
+    case 'preset.ready': case 'view.unlocked': return ok(sim.connected && !sim.locked);
+    case 'preset.list.name': return data(name(listNumber));
+    case 'preset.list.number': return data(number(listNumber), listNumber, true);
+    case 'preset.list.selected': return ok(listNumber === sim.preset);
+    case 'project.modified': return ok(sim.dirty);
+    case 'tuner.note': return data(valid ? sim.note : '-', 0, centered, valid);
+    case 'tuner.cents': return data(valid ? `${sim.cents >= 0 ? '+' : ''}${sim.cents.toFixed(1)} ct` : 'SEM SINAL',
+      valid ? sim.cents : 0, centered, valid);
+    case 'tuner.frequency': return data(sim.connected ? `${sim.frequency} Hz` : 'REF -- Hz', sim.frequency, sim.connected);
+    case 'tuner.valid': return data(valid ? 'ON' : 'OFF', 0, valid);
+    case 'tuner.centered': return data(centered ? 'ON' : 'OFF', sim.cents, centered, valid);
+    case 'tuner.muted': return data(sim.connected ? (sim.muted ? 'MUTE ON' : 'MUTE OFF') : 'MUTE --', 0, sim.muted);
+    case 'bluetooth.connected': return data(sim.connected ? 'ON' : 'OFF', 0, sim.connected);
+    case 'bluetooth.status': return data(sim.connected ? 'BLE LIGADO' : 'BLE DESLIGADO', 0, sim.connected);
+    case 'bluetooth.device_name': return data(sim.saved ? deviceName : '');
+    case 'bluetooth.headline': return data(sim.saved ? `${deviceName} 02:10:20:30:40:50 BOND` : 'Sem dispositivo associado');
+    case 'bluetooth.message': return data(sim.message || (sim.connected ? 'Ligado' : 'A aguardar ligacao'));
+    case 'bluetooth.row.name': return data(device === 0 ? deviceName : device === 1 ? 'Nano Cortex (ensaio)' : '');
+    case 'bluetooth.row.meta': return data(device < 2 ? `02:10:20:30:40:5${device}   -${55 + device * 12} dBm` : '');
+    case 'bluetooth.row.selected': return ok(device === sim.selected);
+    case 'bluetooth.row.associated': return ok(sim.saved && device === 0);
+    case 'bluetooth.row.present': return ok(device < 2);
+    case 'bluetooth.scan': return data(sim.scanning ? 'A PROCURAR' : 'SCAN', 0, !sim.release);
+    case 'bluetooth.connectable': return ok(!sim.release && !sim.connected);
+    case 'bluetooth.disconnectable': return ok(sim.connected || sim.scanning);
+    case 'bluetooth.auto': return data(sim.auto ? 'AUTO ON' : 'AUTO OFF', 0, sim.auto);
+    case 'bluetooth.release': return data(sim.release ? 'RESUME BLE' : 'RELEASE BLE', 0, sim.release);
+    case 'bluetooth.saved': return ok(sim.saved);
+    case 'effect.active': return data(sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.active[i]));
+    case 'effect.off': return ok(!sim.active[i]);
+    case 'effect.name': return data(models[i]);
+    case 'effect.slot': return data(slots[i]);
+    case 'effect.status': return data(sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.active[i]));
+    case 'effect.parameter.name': return data(['Gain', 'Level', 'Mix', 'Bass', 'Mid', 'Treble'][param]);
+    case 'effect.parameter.value': return data(`${Math.round(sim.values[i] * 100)}%`, sim.values[i]);
+    case 'effect.parameter.position': return data('', sim.values[i]);
+    case 'effect.parameter.present': case 'effect.parameter.more': return ok(true);
+    case 'view.heading': return data(screen === 'Parameters' ? models[sim.effect] : `${number(sim.target)}  ${name(sim.target)}`);
+    case 'view.message': return data(sim.message);
+    case 'view.pending_name': return data(sim.draft);
+    case 'view.confirm_title': return data(sim.confirm);
+    case 'view.locked': return data(sim.locked ? 'STAGE LOCK ON' : 'STAGE LOCK OFF', 0, sim.locked);
+    case 'view.brightness': return data('', sim.brightness / 100);
+    case 'view.calibration_step': return ok(sim.calibrate === i);
+    default: return ok(false);
+  }
+}
+
+export function shown(e, screen) {
+  return e.visible !== false && (!e.condition || reading(e.condition, e.index ?? 0, screen).active) &&
+    (!e.unless || !reading(e.unless, e.index ?? 0, screen).active);
+}
+
+export function enabled(e, screen) {
+  return !e.enabled || reading(e.enabled, e.index ?? 0, screen).active;
+}
+
+const destinations = ['Browser', 'Signal', 'Settings', 'Bluetooth', 'Performance', 'Save'];
+export const trackActions = new Set(['parameter.adjust', 'settings.brightness']);
+
+export function invoke(e, screen, relative, held = 0) {
+  const i = e.arg ?? 0;
+  let next = screen;
+  const isReady = sim.connected && !sim.locked;
+  const load = target => {
+    if (!isReady || target === sim.preset) return;
+    if (sim.dirty) {
+      sim.target = target;
+      sim.confirm = 'CONFIRMAR MUDANCA';
+      sim.message = 'Descartar as alteracoes do preset atual?';
+      next = 'Confirm';
+    } else {
+      sim.preset = target;
+      next = 'Performance';
+    }
+  };
+  switch (e.action) {
+    case 'screen.navigate':
+      if (i === 0) {
+        sim.browserReturn = screen;
+        sim.firstPreset = limit(sim.preset - 3, 0, 59);
+      }
+      if (i === 5 && !isReady) break;
+      next = destinations[i] ?? screen;
+      sim.message = '';
+      break;
+    case 'preset.previous': load((sim.preset + 62) % 64 + 1); break;
+    case 'preset.next': load(sim.preset % 64 + 1); break;
+    case 'preset.choose':
+      if (sim.copy && isReady) {
+        sim.target = sim.firstPreset + i + 1;
+        sim.draft = '';
+        next = 'Name';
+      } else load(sim.firstPreset + i + 1);
+      break;
+    case 'preset.scroll': sim.firstPreset = limit(sim.firstPreset + (i ? 5 : -5), 0, 59); break;
+    case 'preset.swipe': sim.firstPreset = limit(sim.firstPreset + relative, 0, 59); break;
+    case 'preset.back': next = sim.browserReturn; sim.copy = false; break;
+    case 'preset.save': sim.target = sim.preset; sim.confirm = 'CONFIRMAR SUBSTITUICAO'; sim.message = ''; next = 'Confirm'; break;
+    case 'preset.copy': sim.copy = true; sim.browserReturn = 'Save'; next = 'Browser'; break;
+    case 'preset.rename': sim.target = sim.preset; sim.draft = ''; next = 'Name'; break;
+    case 'preset.cancel': sim.copy = false; next = 'Signal'; break;
+    case 'tuner.open': if (isReady) { sim.muted = false; next = 'Tuner'; } break;
+    case 'tuner.close': if (isReady) next = 'Performance'; break;
+    case 'tuner.mute': if (isReady) sim.muted = !sim.muted; break;
+    case 'tuner.reference': if (isReady) sim.frequency = limit(sim.frequency + (held >= 500 ? -1 : 1), 400, 480); break;
+    case 'effect.toggle':
+      if (isReady) {
+        sim.effect = i;
+        if (screen === 'Signal' && held >= 500 && sim.active[i]) next = 'Parameters';
+        else { sim.active[i] = !sim.active[i]; sim.dirty = true; }
+      }
+      break;
+    case 'parameter.adjust': if (isReady) { sim.values[i] = relative; sim.dirty = true; } break;
+    case 'parameter.back': next = 'Signal'; break;
+    case 'parameter.revert': sim.values = [0.62, 0.46, 0.28]; break;
+    case 'parameter.more': sim.parameterPage = 1 - sim.parameterPage; break;
+    case 'parameter.save': next = 'Save'; break;
+    case 'settings.lock': if (!sim.locked || held >= 800) sim.locked = !sim.locked; break;
+    case 'settings.calibrate': sim.calibrate = 0; next = 'Calibrate'; break;
+    case 'settings.brightness': sim.brightness = limit(Math.floor(100 * relative), 10, 100); break;
+    case 'settings.diagnostics': sim.message = 'BLE RX simulado'; break;
+    case 'bluetooth.scan': sim.firstDevice = 0; sim.scanning = !sim.scanning; break;
+    case 'bluetooth.connect': sim.connected = true; sim.saved = true; sim.scanning = false; break;
+    case 'bluetooth.disconnect': sim.connected = false; sim.scanning = false; break;
+    case 'bluetooth.auto': sim.auto = !sim.auto; break;
+    case 'bluetooth.release': sim.release = !sim.release; if (sim.release) sim.connected = false; break;
+    case 'bluetooth.forget': if (held >= 800) { sim.saved = false; sim.connected = false; } break;
+    case 'bluetooth.scroll': sim.firstDevice = 0; break;
+    case 'bluetooth.select': sim.selected = sim.firstDevice + i; break;
+    case 'bluetooth.back': next = 'Settings'; break;
+    case 'bluetooth.alias': next = 'Alias'; sim.draft = sim.alias; break;
+    case 'keyboard.key': sim.draft += '1234567890QWERTYUIOP-ASDFGHJKL ZXCVBNM._'[i] || ''; break;
+    case 'keyboard.erase': sim.draft = sim.draft.slice(0, -1); break;
+    case 'keyboard.cancel': next = screen === 'Alias' ? 'Bluetooth' : 'Save'; break;
+    case 'keyboard.continue':
+      if (screen === 'Alias') { sim.alias = sim.draft; next = 'Bluetooth'; }
+      else if (sim.draft.trim().length >= 4) { sim.confirm = 'CONFIRMAR RENAME'; next = 'Confirm'; }
+      else sim.message = '4+ carateres, nome unico, sem espacos nas pontas';
+      break;
+    case 'confirm.cancel': next = sim.confirm === 'CONFIRMAR MUDANCA' ? 'Performance' : 'Save'; sim.copy = false; break;
+    case 'confirm.accept':
+      if (sim.confirm === 'CONFIRMAR MUDANCA') sim.preset = sim.target;
+      sim.dirty = false;
+      sim.copy = false;
+      next = 'Performance';
+      break;
+  }
+  if (next === 'Save') sim.target = sim.preset;
+  return next;
+}

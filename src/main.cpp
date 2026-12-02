@@ -1,11 +1,13 @@
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <cmath>
 #include <cstring>
 #include <strings.h>
 
 #include "Commands.h"
 #include "Panel.h"
+#include "generated/DesignerLayout.h"
 #include "Touch.h"
 #include "Transport.h"
 #include "fx_models.h"
@@ -646,6 +648,14 @@ void aliasClick(Point p, int key) {
 
 void click(Point p, uint32_t held) {
     const Page current = activePage();
+    const auto hit = panel::ui::hit(current, p);
+    using panel::ui::Action;
+    if (hit.action == Action::EffectToggle && current == Page::Performance) {
+        toggleSlot(hit.arg);
+        return;
+    }
+    p = panel::ui::target(current, hit);
+    if (p.x < 0) return;
     const int key = footerHit(p);
     if (p.y < 36 && current != Page::Calibrate && phase == Phase::Idle) {
         message = "";
@@ -780,7 +790,6 @@ void click(Point p, uint32_t held) {
                 snprintf(diag, sizeof(diag), "BLE RX %u   HEAP %u KB", transport::received(), ESP.getFreeHeap() / 1024);
                 message = diag;
             }
-            if (Rect{72, 144, 231, 34}.contains(p)) { setBrightness(p.x); saveBrightness(); }
             break;
         case Page::Calibrate:
             break;
@@ -791,6 +800,11 @@ void click(Point p, uint32_t held) {
             aliasClick(p, key);
             break;
     }
+}
+
+// Keep the controller's existing range and quantization when a slider moves.
+int sliderX(Point point, Rect track, int base, int range) {
+    return base + constrain(int(point.x) - track.x, 0, track.w - 1) * range / max(1, int(track.w) - 1);
 }
 
 void pollTouch() {
@@ -808,11 +822,12 @@ void pollTouch() {
             touchDragged = false;
         }
         if (abs(touchStart.y - p.y) >= 14 || abs(touchStart.x - p.x) >= 14) touchDragged = true;
-        if (calibrated && activePage() == Page::Parameters && touchStart.y >= 93 && touchStart.y < 198) {
-            const unsigned row = (touchStart.y - 93) / 35;
-            if ((touchStart.y - 93) % 35 >= 13) setSlider(row, p.x);
+        if (calibrated) {
+            using panel::ui::Action;
+            const auto hit = panel::ui::hit(activePage(), touchStart);
+            if (hit.action == Action::ParameterAdjust) setSlider(hit.arg, sliderX(p, hit.rect, 15, 289));
+            if (hit.action == Action::SettingsBrightness) setBrightness(sliderX(p, hit.rect, 72, 231));
         }
-        if (calibrated && page == Page::Settings && Rect{72,144,231,34}.contains(touchStart)) setBrightness(p.x);
         return;
     }
     if (!touchDown || now - lastContact < 35) return;
@@ -824,14 +839,15 @@ void pollTouch() {
         if (held >= 1000) beginCalibration();
         return;
     }
-    if (activePage() == Page::Browser && touchStart.y >= 59 && touchStart.y < 201 &&
+    using panel::ui::Action;
+    if (panel::ui::hit(activePage(), touchStart, Action::PresetSwipe).action == Action::PresetSwipe &&
         abs(touchStart.y - touchLast.y) >= 18) {
         int delta = (touchStart.y - touchLast.y) / 20;
         if (!delta) delta = touchStart.y > touchLast.y ? 1 : -1;
         firstPreset = constrain(firstPreset + delta, 0, 59);
         return;
     }
-    if (page == Page::Settings && Rect{72,144,231,34}.contains(touchStart)) return saveBrightness();
+    if (panel::ui::hit(activePage(), touchStart).action == Action::SettingsBrightness) return saveBrightness();
     if (!touchDragged) click(touchLast, held);
 }
 
@@ -921,6 +937,9 @@ void draw() {
         else strlcpy(heading, "Preset indisponivel", sizeof(heading));
         v.heading = heading;
     }
+    v.touching = calibrated && touchDown;
+    v.touchStart = touchStart;
+    v.touchNow = touchLast;
     panel::render(v);
 }
 
@@ -970,10 +989,10 @@ void serialCommand(const char* line) {
     if (!strcmp(line, "status")) {
         unsigned nameCount = 0;
         if (namesKnown) for (const auto& name : names) nameCount += name[0] != 0;
-        Serial.printf("STATUS v%s BLE=%d ligacoes=%u preset=%02d nome=\"%s\" bancoCAP=%u FX=%02x dados=%u lock=%u RX2=%u RX29=%u RX127=%u RX128=%u nomes=%u tela=%u heap=%u min=%u\n",
+        Serial.printf("STATUS v%s BLE=%d ligacoes=%u preset=%02d nome=\"%s\" bancoCAP=%u FX=%02x dados=%u lock=%u RX2=%u RX29=%u RX127=%u RX128=%u nomes=%u tela=%u heap=%u min=%u largest=%u\n",
             Version, connected, linkGeneration, preset + 1, preset >= 0 ? names[preset] : "", details.bank,
             details.enabled, transport::received(), stageLock, count2, count29, count127, count128, nameCount, unsigned(activePage()),
-            ESP.getFreeHeap(), ESP.getMinFreeHeap());
+            ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     } else if (!strcmp(line, "state")) {
         if (phase == Phase::Idle) scheduleState(true, 1);
     } else if (!strcmp(line, "lcdid")) {

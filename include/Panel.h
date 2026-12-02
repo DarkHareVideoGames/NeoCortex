@@ -19,6 +19,11 @@ struct Parameter {
     float position = 0;
 };
 
+struct Point {
+    int16_t x;
+    int16_t y;
+};
+
 struct View {
     Page page = Page::Performance;
     const char* link = "";
@@ -50,11 +55,8 @@ struct View {
     const device::View* bluetooth = nullptr;
     device::Address selected;
     uint8_t firstDevice = 0;
-};
-
-struct Point {
-    int16_t x;
-    int16_t y;
+    bool touching = false;
+    Point touchStart{}, touchNow{};
 };
 
 struct Rect {

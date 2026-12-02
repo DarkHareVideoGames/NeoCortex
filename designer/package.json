@@ -1,0 +1,8 @@
+{
+  "name": "neo-ui-designer",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "konva": "10.12.0"
+  }
+}
