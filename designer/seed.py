@@ -54,24 +54,7 @@ for name in project["screens"]:
                   Settings="SETTINGS", Name="NOME DO PRESET", Bluetooth="BLUETOOTH",
                   Alias="NOME LOCAL DO DISPOSITIVO")
     header(titles.get(name))
-    if name == "Performance":
-        box("preset-card", (9, 64, 302, 70), touch=[0, 57, 320, 85], action="screen.navigate", arg=0)
-        label("preset-name", "", (19, 76, 255, 32), binding="preset.name", font="Sans12",
-              valign="center", condition="preset.named")
-        label("preset-unavailable", "Nome indisponivel", (19, 84, 220, 8), QUIET,
-              condition="preset.known", unless="preset.named")
-        label("preset-waiting", "A aguardar o preset", (19, 84, 220, 8), QUIET, unless="preset.known")
-        label("preset-number", "", (244, 69, 58, 56), RED, binding="preset.number", font="Sans24",
-              align="right", valign="center")
-        label("cap-bank", "", (19, 119, 176, 8), QUIET, binding="preset.bank")
-        for i in range(7):
-            add(f"slot-{i+1}", "Chain", (9 + 43 * i, 146, 41, 40), bg=PANEL, color=WHITE,
-                inactiveColor=QUIET, activeColor=RED, border=RULE, index=i, variant="compact")
-        footer(0, "PREV", "preset.previous", enabled="preset.ready")
-        footer(1, "NEXT", "preset.next", enabled="preset.ready")
-        footer(2, "EDIT", "screen.navigate", 1)
-        footer(3, "TUNER", "tuner.open", enabled="view.unlocked")
-    elif name == "Tuner":
+    if name == "Tuner":
         style = dict(binding="tuner.centered", inactiveColor=QUIET, activeColor=GREEN)
         label("note", "", (50, 57, 220, 64), RED, binding="tuner.note", font="Sans18", size=2,
               align="center", valign="center", tint="tuner.centered", inactiveColor=QUIET, activeColor=GREEN)
@@ -136,7 +119,7 @@ for name in project["screens"]:
         label("brightness-label", "BRILHO", (10, 155, 55, 8), QUIET)
         add("brightness", "Slider", (72, 152, 231, 13), color=RED, bg=RULE,
             binding="view.brightness", touch=[72, 144, 231, 34], action="settings.brightness")
-        label("settings-message", "NeoCortex v0.2", (10, 180, 300, 12), binding="view.message")
+        label("settings-message", "NeoCortex v0.3", (10, 180, 300, 12), binding="view.message")
         footer(0, "BACK", "screen.navigate", 4)
     elif name == "Bluetooth":
         label("saved-device", "", (10, 58, 300, 9), binding="bluetooth.headline",
@@ -183,4 +166,7 @@ for name in project["screens"]:
                 box(f"cross-{i}-{suffix}", rect, RED, condition="view.calibration_step", index=i, locked=True)
 
 if __name__ == "__main__":
+    from pedalboard import install
+
+    install(project)
     (HERE / "default.json").write_text(json.dumps(project, indent=2, ensure_ascii=False) + "\n")

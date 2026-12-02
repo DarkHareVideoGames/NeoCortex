@@ -108,6 +108,18 @@ function circle(ctx, color, border, x, y, radius) {
   if (border) { ctx.strokeStyle = border; ctx.lineWidth = 1; ctx.stroke(); }
 }
 
+const colorCache = document.createElement('canvas');
+const blend565 = (color, bg, level) => {
+  const values = [color, bg].map(hex => parseInt(hex.slice(1),16));
+  const channels = [[16, 5], [8, 6], [0, 5]].map(([shift, bits]) => {
+    const a = (values[0] >> shift & 255) >> (8-bits);
+    const b = (values[1] >> shift & 255) >> (8-bits);
+    const channel = Math.round((a * level + b * (100-level)) / 100);
+    return channel << (8-bits) | channel >> (2*bits-8);
+  });
+  return `rgb(${channels.join(',')})`;
+};
+
 function styleOf(e, screen, value, pressed) {
   const style = {
     color: e.color ?? palette.text,
@@ -133,6 +145,18 @@ function styleOf(e, screen, value, pressed) {
     apply('inactive');
   } else if (hasState && e.type !== 'Chain' && e.type !== 'Presets') {
     apply(active ? 'active' : 'inactive');
+  }
+  if (e.footswitch && sim.connected && sim.footswitch >= 0)
+    style.color = sim.footswitch % 2 ? e.purpleColor ?? '#a35ddb' : e.yellowColor ?? '#e8cc42';
+  if (e.binding === 'project.save_icon') {
+    if (sim.saveState === 'saved') style.color = e.successColor ?? '#80cc90';
+    if (sim.saveState === 'error') style.color = e.errorColor ?? '#be2828';
+    if (sim.saveState === 'auto' && sim.dirty && e.pulseMs) {
+      const phase = Math.floor(performance.now()/50)*50 % e.pulseMs / e.pulseMs;
+      const low = e.pulseMin ?? 25, high = e.pulseMax ?? 100;
+      style.color = blend565(style.color, style.bg ?? palette.clear,
+        Math.round(low + (high-low) * (1-Math.cos(2*Math.PI*phase))/2));
+    }
   }
   if (pressed && canUse) apply('pressed');
   return {...style, active};
@@ -189,7 +213,23 @@ export function paint(ctx, e, screen, image, converted, pressed = false) {
         ctx.imageSmoothingEnabled = false;
         const crop = converted ? [0, 0, image.naturalWidth, image.naturalHeight] :
           e.crop ?? [0, 0, image.naturalWidth, image.naturalHeight];
-        if (crop[2] > 0 && crop[3] > 0) ctx.drawImage(image, ...crop, ...rect);
+        if (crop[2] > 0 && crop[3] > 0) {
+          if (e.maskTint) {
+            colorCache.width = w;
+            colorCache.height = h;
+            const mask = colorCache.getContext('2d');
+            mask.imageSmoothingEnabled = false;
+            mask.drawImage(image, ...crop, ...rect);
+            mask.globalCompositeOperation = 'source-in';
+            mask.fillStyle = color;
+            mask.fillRect(...rect);
+            ctx.drawImage(colorCache, 0, 0);
+          } else {
+            if (e.dim && reading('effect.off', e.index ?? 0, screen).active) ctx.globalAlpha *= 0.42;
+            ctx.drawImage(image, ...crop, ...rect);
+            ctx.globalAlpha /= e.dim && reading('effect.off', e.index ?? 0, screen).active ? 0.42 : 1;
+          }
+        }
       }
       box(ctx, rect, undefined, border, e.radius);
       break;

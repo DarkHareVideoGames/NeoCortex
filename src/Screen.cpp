@@ -3,6 +3,7 @@
 
 #include <TFT_eSPI.h>
 #include <cstring>
+#include <cmath>
 
 namespace panel {
 namespace {
@@ -33,6 +34,8 @@ uint32_t drawn[Tiles];
 bool valid[Tiles];
 uint8_t nextTile;
 uint8_t hitFlags[MaxLayers];
+uint32_t lastPulseFrame;
+uint32_t pulseBucket;
 
 // The display fonts contain ASCII. Preserve common musical symbols and
 // accents in preset names without passing incomplete UTF-8 to the renderer.
@@ -73,13 +76,26 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
     const auto* entry = bt && v.firstDevice + i < bt->count ? &bt->found[v.firstDevice + i] : nullptr;
     switch (id) {
         case Binding::PresetName: return {v.name};
+        case Binding::PresetFootswitch:
+            return {v.footswitch < 0 ? "" : v.footswitch < 2 ? "FS I" : "FS II"};
+        case Binding::ProjectSaveIcon: return {"", 0, v.save != SaveState::Clean};
+        case Binding::ProjectSaveVisible: return {"", 0, v.save != SaveState::Clean};
+        case Binding::ProjectRenameOptions: return {"", 0, v.saveOptions};
+        case Binding::ProjectSaveOptions: return {"", 0, v.save == SaveState::Dirty || v.save == SaveState::Error};
+        case Binding::SelectionName: return {v.choices[i] ? v.choices[i] : ""};
+        case Binding::SelectionAvailable: return {"", 0, v.choices[i] != nullptr};
+        case Binding::EffectCapture: return {v.capture};
+        case Binding::EffectIr: return {v.ir};
+        case Binding::EffectArt: return {v.slots[i].art, 0, v.slots[i].state == State::On};
+        case Binding::EffectCaption:
+            return {v.slots[i].state == State::Empty ? "" : v.slots[i].name ? v.slots[i].name : "?"};
         case Binding::PresetNumber:
             if (v.preset < 0) return {"--"};
             snprintf(output, sizeof(output), "%02d", v.preset + 1);
             return {output, float(v.preset + 1), true};
         case Binding::PresetBank:
             if (!v.bank) return {};
-            snprintf(output, sizeof(output), "BANCO CAP %u", v.bank);
+            snprintf(output, sizeof(output), "%u", v.bank);
             return {output, float(v.bank), true};
         case Binding::PresetKnown: return {"", 0, v.preset >= 0};
         case Binding::PresetNamed: return {"", 0, v.name[0] != 0};
@@ -188,11 +204,21 @@ struct Visual {
     int position = 0;
     bool active = false;
     bool present = true;
+    const Asset* art = nullptr;
+    uint8_t brightness = 100;
 
     Visual(Element::Style colors, const char* text) : style(colors), label(text) {}
 };
 
 uint32_t overrideColor(uint32_t base, uint32_t alternate) { return alternate == Unset ? base : alternate; }
+
+uint16_t blend565(uint16_t foreground, uint16_t background, unsigned percent) {
+    auto channel = [&](unsigned shift, unsigned mask) {
+        const unsigned fg = (foreground >> shift) & mask, bg = (background >> shift) & mask;
+        return ((fg * percent + bg * (100 - percent) + 50) / 100) << shift;
+    };
+    return channel(11, 31) | channel(5, 63) | channel(0, 31);
+}
 
 Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[112], char (&extra)[112]) {
     const auto reading = value(e.binding, e.index, v, buffer);
@@ -243,8 +269,21 @@ Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[11
     } else if (hasState) {
         apply(e.styles[visual.active ? 1 : 2]);
     }
+    visual.art = e.asset;
+    for (unsigned i = 0; i < e.variantCount; ++i) {
+        if (!strcmp(e.variants[i].key, reading.text)) {
+            visual.art = e.variants[i].asset;
+            break;
+        }
+    }
+    if (e.footswitch && v.footswitch >= 0) visual.style.color = v.footswitch % 2 ? e.purpleColor : e.yellowColor;
+    if (e.dim && v.slots[e.index].state == State::Off) visual.brightness = 42;
+    if (e.binding == Binding::ProjectSaveIcon) {
+        if (v.save == SaveState::Saved) visual.style.color = e.successColor;
+        if (v.save == SaveState::Error) visual.style.color = e.errorColor;
+    }
     const auto touch = area(e);
-    if (enabled && e.action != Action::None && v.touching && touch.contains(v.touchStart) && touch.contains(v.touchNow)) {
+    if (enabled && (e.action != Action::None || e.longAction != Action::None) && v.touching && touch.contains(v.touchStart) && touch.contains(v.touchNow)) {
         apply(e.styles[3]);
     }
     return visual;
@@ -263,6 +302,8 @@ uint32_t signature(unsigned i, const Visual& v) {
     hash = mix(hash, v.style.bg);
     hash = mix(hash, v.style.border);
     hash = mix(hash, v.active | (v.present << 1));
+    hash = mix(hash, reinterpret_cast<uintptr_t>(v.art));
+    hash = mix(hash, v.brightness);
     return hashString(hashString(mix(hash, v.position), v.label), v.additional);
 }
 
@@ -317,7 +358,7 @@ void label(Display& d, const char* value, Rect r, uint16_t fg, Font font = Font:
 }
 
 template<class Display>
-void asset(Display& d, const Asset& a, Rect r, Rect clip) {
+void asset(Display& d, const Asset& a, Rect r, Rect clip, uint8_t brightness, int tint) {
     const unsigned left = max(0, int(clip.x) - r.x), right = min(int(r.w), clip.x + clip.w - r.x);
     const unsigned top = max(0, int(clip.y) - r.y), bottom = min(int(r.h), clip.y + clip.h - r.y);
     for (unsigned y = top; y < bottom; ++y) {
@@ -338,6 +379,8 @@ void asset(Display& d, const Asset& a, Rect r, Rect clip) {
                     color = pgm_read_word(a.palette + index);
                 }
                 if (a.colorKey && color == a.key) color = -1;
+                if (color >= 0 && tint >= 0) color = color == 0 ? -1 : tint;
+                if (color >= 0 && brightness != 100) color = blend565(color, Background, brightness);
             }
             if (color == previous) continue;
             if (previous >= 0) d.drawFastHLine(r.x + start, r.y + y, x - start, previous);
@@ -402,7 +445,7 @@ void drawElement(Display& d, Rect r, Rect clip, const Element& e, const Visual& 
     switch (e.kind) {
         case Kind::Image: case Kind::Icon:
             box(d, r, bg, Unset, e.radius);
-            if (e.asset) asset(d, *e.asset, r, clip);
+            if (v.art) asset(d, *v.art, r, clip, v.brightness, e.maskTint ? int(fg) : -1);
             box(d, r, Unset, border, e.radius);
             break;
         case Kind::Text: case Kind::Dynamic: case Kind::Button:
@@ -449,7 +492,12 @@ void compose(Display& d, Rect screen, const Layout& layout, const View& view, bo
         d.setViewport(x, y, min(local.x + local.w, clip.x + clip.w) - x,
                       min(local.y + local.h, clip.y + clip.h) - y, false);
         char value[112], extra[112];
-        const auto v = describe(e, view, hitFlags[i] & 2, value, extra);
+        auto v = describe(e, view, hitFlags[i] & 2, value, extra);
+        if (e.binding == Binding::ProjectSaveIcon && e.pulseMs && view.save == SaveState::Dirty) {
+            const float phase = float((uint32_t(pulseBucket) * 50) % e.pulseMs) / e.pulseMs;
+            const auto level = e.pulseMin + lroundf((e.pulseMax - e.pulseMin) * (1 - cosf(TWO_PI * phase)) / 2);
+            v.style.color = blend565(v.style.color, overrideColor(Background, v.style.bg), level);
+        }
         drawElement(d, local, clip, e, v);
         d.resetViewport();
     }
@@ -504,6 +552,11 @@ void brightness(uint8_t percent) {
 }
 
 void render(const View& v) {
+    const bool animate = v.now - lastPulseFrame >= 50;
+    if (animate) {
+        lastPulseFrame = v.now;
+        pulseBucket = v.now / 50;
+    }
     const bool newPage = firstFrame || lastPage != v.page;
     if (newPage) {
         memset(valid, 0, sizeof(valid));
@@ -544,20 +597,32 @@ void render(const View& v) {
         // Return regularly to the touch and BLE consumers, even on a full page change.
         if (micros() - started >= 7500) break;
     }
+    if (animate && !newPage && v.save == SaveState::Dirty) {
+        for (unsigned i = 0; i < layout.count; ++i) {
+            const auto& e = layout.elements[i];
+            if (!(hitFlags[i] & 1) || e.binding != Binding::ProjectSaveIcon || !e.pulseMs) continue;
+            compose(tft, e.rect, layout, v, false);
+        }
+    }
 }
 
 namespace ui {
-Hit hit(Page page, Point point, Action only) {
+namespace {
+Hit findHit(Page page, Point point, Action only, bool prolonged) {
     if (!firstFrame && page == lastPage) {
         const auto& layout = layouts[unsigned(page)];
         for (int i = layout.count - 1; i >= 0; --i) {
             const auto& e = layout.elements[i];
-            if (hitFlags[i] == 3 && e.action != Action::None && (only == Action::None || e.action == only)
-                && area(e).contains(point)) return {e.action, e.arg, e.rect};
+            const auto action = prolonged ? e.longAction : e.action;
+            if (hitFlags[i] == 3 && action != Action::None && (only == Action::None || action == only)
+                && area(e).contains(point)) return {action, prolonged ? e.longArg : e.arg, e.rect};
         }
     }
     return {Action::None, 0, {}};
 }
+}
+Hit hit(Page page, Point point, Action only) { return findHit(page, point, only, false); }
 Hit hit(Page page, Point point) { return hit(page, point, Action::None); }
+Hit longHit(Page page, Point point) { return findHit(page, point, Action::None, true); }
 }
 }

@@ -5,12 +5,14 @@
 
 namespace panel {
 
-enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm, Bluetooth, Alias };
+enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm, Bluetooth, Alias, Menu, Selection };
+enum class SaveState : uint8_t { Clean, Dirty, Writing, Saved, Error };
 enum class State : uint8_t { Unknown, Empty, Off, On };
 
 struct Slot {
     const char* name = nullptr;
     State state = State::Unknown;
+    const char* art = "generic";
 };
 
 struct Parameter {
@@ -32,7 +34,14 @@ struct View {
     bool modified = false;
     int preset = -1;
     const char* name = "";
-    uint8_t bank = 0;
+    uint8_t bank = 0; // Legacy Designer binding
+    int8_t footswitch = -1; // 1A, 1B, 2A, 2B
+    SaveState save = SaveState::Clean;
+    uint32_t now = 0;
+    bool saveOptions = false;
+    const char* choices[5] = {};
+    const char* capture = "";
+    const char* ir = "";
     Slot slots[7];
     bool tunerValid = false;
     const char* note = "";

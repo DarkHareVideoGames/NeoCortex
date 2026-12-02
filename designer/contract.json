@@ -2,7 +2,7 @@
   "screens": {
     "Performance":"Performance","Tuner":"Tuner","Browser":"Preset Browser","Signal":"Signal Chain",
     "Parameters":"Parameter Editor","Save":"Save Preset","Settings":"Settings","Calibrate":"Calibração",
-    "Name":"Nome do preset","Confirm":"Confirmação","Bluetooth":"Bluetooth Manager","Alias":"Nome Bluetooth"
+    "Name":"Nome do preset","Confirm":"Confirmação","Bluetooth":"Bluetooth Manager","Alias":"Nome Bluetooth", "Menu":"Main Menu", "Selection":"Slot Selection"
   },
   "types": {
     "Text":"Texto estático","Dynamic":"Texto dinâmico","Image":"Imagem","Icon":"Ícone","Rectangle":"Retângulo",
@@ -10,21 +10,22 @@
     "Led":"LED","Progress":"Barra de progresso","Meter":"Tuner meter","Chain":"Signal chain","Presets":"Lista de presets"
   },
   "bindings": {
-    "preset.name":1,"preset.number":1,"preset.bank":1,"preset.known":1,"preset.named":1,"preset.ready":1,
+    "preset.name":1,"preset.number":1,"preset.bank":1,"preset.footswitch":1,"project.save_icon":1,"project.save_visible":1,"project.save_options":1,"project.rename_options":1,"preset.known":1,"preset.named":1,"preset.ready":1,
     "preset.list.name":5,"preset.list.number":5,"preset.list.selected":5,"project.modified":1,
     "tuner.note":1,"tuner.cents":1,"tuner.frequency":1,"tuner.valid":1,"tuner.centered":1,"tuner.muted":1,
     "bluetooth.connected":1,"bluetooth.status":1,"bluetooth.device_name":1,"bluetooth.headline":1,"bluetooth.message":1,
     "bluetooth.row.name":3,"bluetooth.row.meta":3,"bluetooth.row.selected":3,"bluetooth.row.associated":3,
     "bluetooth.row.present":3,"bluetooth.scan":1,"bluetooth.connectable":1,"bluetooth.disconnectable":1,
     "bluetooth.auto":1,"bluetooth.release":1,"bluetooth.saved":1,
-    "effect.active":7,"effect.off":7,"effect.name":7,"effect.slot":7,"effect.status":7,
+    "effect.art":7,"effect.caption":7,"effect.capture":1,"effect.ir":1,"effect.active":7,"effect.off":7,"effect.name":7,"effect.slot":7,"effect.status":7,
     "effect.parameter.name":3,"effect.parameter.value":3,"effect.parameter.position":3,"effect.parameter.present":3,
     "effect.parameter.more":1,
-    "view.heading":1,"view.message":1,"view.pending_name":1,"view.confirm_title":1,
+    "selection.name":5,"selection.available":5,"view.heading":1,"view.message":1,"view.pending_name":1,"view.confirm_title":1,
     "view.locked":1,"view.unlocked":1,"view.brightness":1,"view.calibration_step":4
   },
   "actions": {
-    "screen.navigate":{"Performance":[0,1,2],"Tuner":[2],"Browser":[2],"Signal":[2,4,5],"Parameters":[2],"Save":[2],"Settings":[2,3,4],"Bluetooth":[2],"Name":[2],"Alias":[2],"Confirm":[2]},
+    "screen.navigate":{"Performance":[0,1,2,3,5,6,7],"Tuner":[2],"Browser":[2],"Signal":[2,4,5],"Parameters":[2],"Save":[2],"Settings":[2,3,4],"Bluetooth":[2],"Name":[2],"Alias":[2],"Confirm":[2],"Menu":[0,1,2,3,4,5],"Selection":[4]},
+    "preset.discard":{"Save":[0]},"preset.header_swipe":{"Performance":[0]},"effect.edit":{"Performance":[0,1,2,3,4,5,6]},"effect.select":{"Parameters":[0]},"selection.choose":{"Selection":[0,1,2,3,4]},"selection.scroll":{"Selection":[0,1]},"selection.back":{"Selection":[0]},
     "preset.previous":{"Performance":[0]},"preset.next":{"Performance":[0]},
     "preset.choose":{"Browser":[0,1,2,3,4]},"preset.scroll":{"Browser":[0,1]},"preset.swipe":{"Browser":[0]},
     "preset.save":{"Save":[0]},"preset.copy":{"Save":[0]},"preset.rename":{"Save":[0]},"preset.cancel":{"Save":[0]},
@@ -44,7 +45,7 @@
     "keyboard.continue":{"Name":[0],"Alias":[0]},
     "confirm.cancel":{"Confirm":[0]},"confirm.accept":{"Confirm":[0]}
   },
-  "navigation": ["Preset Browser","Signal Chain","Settings","Bluetooth Manager","Performance","Save Preset"],
+  "navigation": ["Preset Browser","Signal Chain","Settings","Bluetooth Manager","Performance","Save Preset","Main Menu","Save / Rename"],
   "fonts": {"Classic":"TFT clássico (6×8)","Sans12":"FreeSans Bold 12","Sans18":"FreeSans Bold 18","Sans24":"FreeSans Bold 24"},
   "formats": {"rgb565":"RGB565","mono":"Monocromático (1 bit)","indexed4":"Paleta (4 bits)","indexed8":"Paleta (8 bits)"}
 }

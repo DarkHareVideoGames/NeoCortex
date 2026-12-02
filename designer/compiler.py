@@ -1,4 +1,5 @@
 """Validate project data and compile it to the fixed TFT_eSPI layout format."""
+import argparse
 import base64
 import binascii
 import hashlib
@@ -26,7 +27,7 @@ COLORS = ("color", "bg", "border", "activeColor", "activeBg", "activeBorder",
           "inactiveColor", "inactiveBg", "inactiveBorder", "pressedColor", "pressedBg", "pressedBorder")
 BINDINGS = ("binding", "condition", "unless", "tint", "enabled")
 ELEMENT_KEYS = set(COLORS + BINDINGS) | set(
-    "id type x y w h text size font align valign radius visible locked touch action arg index asset crop format transparency key variant".split()
+    "id type x y w h text size font align valign radius visible locked touch action arg index asset crop format transparency key variant longAction longArg variants pulseMs pulseMin pulseMax maskTint dim footswitch yellowColor purpleColor successColor errorColor".split()
 )
 
 
@@ -116,13 +117,13 @@ def image_from(raw, formats):
 
 def import_image(name, data):
     require(isinstance(name, str) and len(name) <= 255, "Nome do ficheiro inválido")
-    raw = decode(data)
+    raw = original = decode(data)
     if name.lower().endswith(".svg"):
         raw = convert_svg(raw)
     image = image_from(raw, ["PNG", "JPEG", "WEBP"])
     data = png(image)
-    return {"id": hashlib.sha256(data.encode()).hexdigest(), "asset": {
-        "name": name, "png": data, "w": image.width, "h": image.height,
+    return {"id": hashlib.sha256(original).hexdigest(), "asset": {
+        "name": name, "png": data, "original": base64.b64encode(original).decode("ascii"), "w": image.width, "h": image.height,
     }}
 
 
@@ -206,7 +207,12 @@ def validate(project):
     require(isinstance(grid, dict), "Configuração da grelha inválida")
     integer(grid.get("size"), 2, 64, "Grelha")
     require(type(grid.get("visible")) is bool and type(grid.get("snap")) is bool, "Configuração da grelha inválida")
-    require(isinstance(screens, dict) and screens.keys() == CONTRACT["screens"].keys(), "Conjunto de ecrãs inválido")
+    require(isinstance(screens, dict) and screens.keys() <= CONTRACT["screens"].keys()
+            and CONTRACT["screens"].keys() - screens.keys() <= {"Menu", "Selection"}, "Conjunto de ecrãs inválido")
+    settings = project.get("pedalboard", {})
+    require(isinstance(settings, dict), "Configuração da pedalboard inválida")
+    integer(settings.get("holdMs", 600), 250, 2000, "Toque prolongado")
+    integer(settings.get("budgetKiB", 150), 1, 1024, "Orçamento gráfico")
     require(isinstance(assets, dict) and len(assets) <= 128, "Máximo de 128 recursos")
     images = {}
     pixels_total = 0
@@ -231,10 +237,10 @@ def validate(project):
             if "touch" in e:
                 require(page != "Calibrate", "A calibração usa alvos visuais")
                 rectangle(e["touch"], WIDTH, HEIGHT, id)
-            for key in ("visible", "locked"):
+            for key in ("visible", "locked", "maskTint", "dim", "footswitch"):
                 if key in e:
                     require(isinstance(e[key], bool), f"{id}: {key} deve ser booleano")
-            for key in COLORS + ("key",):
+            for key in COLORS + ("key", "yellowColor", "purpleColor", "successColor", "errorColor"):
                 if key in e:
                     require(isinstance(e[key], str) and COLOR.fullmatch(e[key]), f"{id}: cor inválida")
             for key, default, values in (
@@ -262,15 +268,32 @@ def validate(project):
                     limit = CONTRACT["bindings"][kind]
                     if limit > 1:
                         integer(index, 0, limit - 1, id)
-            if "action" in e:
-                action = choice(e["action"], CONTRACT["actions"], id)
-                arg = integer(e.get("arg", 0), 0, 39, id)
-                require(arg in CONTRACT["actions"][action].get(page, []), f"{id}: ação incompatível com o ecrã")
-            if kind in ("Icon", "Image") and e.get("asset"):
+            for key, arg_key in (("action", "arg"), ("longAction", "longArg")):
+                if key in e:
+                    action = choice(e[key], CONTRACT["actions"], id)
+                    arg = integer(e.get(arg_key, 0), 0, 39, id)
+                    require(arg in CONTRACT["actions"][action].get(page, []), f"{id}: ação incompatível com o ecrã")
+            integer(e.get("pulseMs", 0), 0, 10000, id)
+            minimum = integer(e.get("pulseMin", 25), 0, 100, id)
+            integer(e.get("pulseMax", 100), minimum, 100, id)
+            variants = e.get("variants", {})
+            require(isinstance(variants, dict) and len(variants) <= 64, f"{id}: variantes inválidas")
+            for variant, asset in variants.items():
+                require(ID.fullmatch(variant) and asset in assets, f"{id}: variante inválida")
+            if e["type"] in ("Icon", "Image") and e.get("asset"):
                 choice(e["asset"], assets, id)
                 image = images[e["asset"]]
                 if "crop" in e:
                     rectangle(e["crop"], image.width, image.height, id)
+        if page == "Performance":
+            controls = []
+            for e in elements:
+                if e.get("visible", True) and (e.get("action") or e.get("longAction")) and e.get("action") != "preset.header_swipe":
+                    x, y, w, h = e.get("touch", [e[k] for k in ("x", "y", "w", "h")])
+                    for ox, oy, ow, oh, other in controls:
+                        require(not (x < ox+ow and ox < x+w and y < oy+oh and oy < y+h),
+                                f"{e['id']}: área de toque sobrepõe {other}")
+                    controls.append((x, y, w, h, e["id"]))
     targets = {e["id"]: e for e in screens["Calibrate"]}
     for index in range(4):
         x, y = (295 if index & 1 else 24), (214 if index & 2 else 59)
@@ -299,36 +322,57 @@ def build_output(project, clip_previews=False, resource_limit=None):
     images = validate(project)
     unique, definitions, rows, stats, preview_cache = {}, [], {}, {}, {}
     total_asset_bytes = 0
+    settings = project.get("pedalboard", {})
+    budget = settings.get("budgetKiB", 150) * 1024
+    if resource_limit is not None:
+        budget = min(resource_limit, budget)
+
+    def packed_asset(source, element):
+        nonlocal total_asset_bytes
+        info, preview = encode_image(images[source], element)
+        w, h, bits, key, color_key, data, palette, mask = info
+        size = len(data) + 2 * len(palette) + len(mask)
+        if info not in unique:
+            id = unique[info] = len(unique)
+            total_asset_bytes += size
+            require(total_asset_bytes <= budget, f"Os recursos gráficos excedem o orçamento de {budget} bytes")
+            for name, values, c_type in (("pixels", data, "uint8_t"), ("pal", palette, "uint16_t"), ("mask", mask, "uint8_t")):
+                if values:
+                    lines = ["    " + ", ".join(map(str, values[i:i+24])) for i in range(0, len(values), 24)]
+                    definitions.append(f"const {c_type} {name}{id}[] PROGMEM = {{\n" + ",\n".join(lines) + "\n};")
+            definitions.append(f"const Asset asset{id} PROGMEM = " +
+                               f"{{{w}, {h}, {bits}, {key}, {str(color_key).lower()}, pixels{id}, " +
+                               (f"pal{id}, " if palette else "nullptr, ") +
+                               (f"mask{id}" if mask else "nullptr") + "};")
+            if clip_previews:
+                preview_cache[str(id)] = png(preview)
+        id = unique[info]
+        return f"&asset{id}", {"name": project["assets"][source]["name"], "width": w, "height": h,
+                               "bits": bits, "bytes": size, "resource": str(id)}
+
     for page in CONTRACT["screens"]:
         rows[page] = []
         stats[page] = {}
-        for e in project["screens"][page]:
-            asset_pointer = "nullptr"
-            if e.get("asset") and e["type"] in ("Icon", "Image") and e.get("visible", True):
-                info, preview = encode_image(images[e["asset"]], e)
-                w, h, bits, key, color_key, data, palette, mask = info
-                id = len(unique)
-                size = len(data) + 2 * len(palette) + len(mask)
-                if info not in unique:
-                    unique[info] = id
-                    total_asset_bytes += size
-                    require(resource_limit is None or total_asset_bytes <= resource_limit,
-                            "Os recursos gráficos excedem a partição da aplicação")
-                    for name, values, c_type in (("pixels", data, "uint8_t"), ("pal", palette, "uint16_t"), ("mask", mask, "uint8_t")):
-                        if values:
-                            lines = ["    " + ", ".join(map(str, values[i:i+24])) for i in range(0, len(values), 24)]
-                            definitions.append(f"const {c_type} {name}{id}[] PROGMEM = {{\n" + ",\n".join(lines) + "\n};")
-                    definitions.append(f"const Asset asset{id} PROGMEM = " +
-                                       f"{{{w}, {h}, {bits}, {key}, {str(color_key).lower()}, pixels{id}, " +
-                                       (f"pal{id}, " if palette else "nullptr, ") +
-                                       (f"mask{id}" if mask else "nullptr") + "};")
-                    if clip_previews:
-                        preview_cache[str(id)] = png(preview)
-                asset_id = unique[info]
-                asset_pointer = f"&asset{asset_id}"
-                stats[page][e["id"]] = {"bytes": size, "resource": str(asset_id)}
+        for e in project["screens"].get(page, []):
             if not e.get("visible", True):
                 continue
+            asset_pointer = "nullptr"
+            variants_pointer = "nullptr"
+            variant_count = 0
+            if e["type"] in ("Icon", "Image"):
+                estimates, variants = {}, []
+                if e.get("asset"):
+                    asset_pointer, estimates = packed_asset(e["asset"], e)
+                for key, source in e.get("variants", {}).items():
+                    pointer, estimate = packed_asset(source, {k: v for k, v in e.items() if k != "crop"})
+                    variants.append("{" + cpp_string(key) + ", " + pointer + "}")
+                    estimates.setdefault("variants", {})[key] = estimate
+                if estimates:
+                    stats[page][e["id"]] = estimates
+                if variants:
+                    name = f"variants{page}{len(rows[page])}"
+                    definitions.append(f"const AssetVariant {name}[] PROGMEM = {{" + ", ".join(variants) + "};")
+                    variants_pointer, variant_count = name, len(variants)
             rect = "{" + ", ".join(str(e[k]) for k in ("x", "y", "w", "h")) + "}"
             touch = "{" + ", ".join(map(str, e.get("touch", [0, 0, 0, 0]))) + "}"
             colors = "{{" + "}, {".join(", ".join(str(rgb565(e[k])) if k in e else "Unset"
@@ -340,6 +384,13 @@ def build_output(project, clip_previews=False, resource_limit=None):
                        str(["left", "center", "right"].index(e.get("align", "left"))),
                        str(["top", "center", "bottom"].index(e.get("valign", "top"))),
                        str(e.get("variant") == "compact").lower(), cpp_string(e.get("text", "")), asset_pointer]
+            options += [variants_pointer, str(variant_count), "Action::" + symbol(e.get("longAction")),
+                        str(e.get("longArg", 0)), str(e.get("pulseMs", 0)), str(e.get("pulseMin", 25)),
+                        str(e.get("pulseMax", 100))]
+            options += [str(rgb565(e[k])) if k in e else default for k, default in
+                        (("yellowColor", "0xe668"), ("purpleColor", "0xa2fb"),
+                         ("successColor", "0x8672"), ("errorColor", "0xb945"))]
+            options += [str(e.get(k, False)).lower() for k in ("maskTint", "dim", "footswitch")]
             options[2] = "Kind::" + options[2]
             rows[page].append("    {" + ", ".join(options) + "}")
     enums = [
@@ -347,7 +398,7 @@ def build_output(project, clip_previews=False, resource_limit=None):
         for name, category in (("Action", "actions"), ("Binding", "bindings"), ("Kind", "types"), ("Font", "fonts"))
     ]
     content = ["// Generated by designer/compiler.py. Edit the project JSON instead.", "#pragma once",
-               '#include "DesignerTypes.h"', "namespace panel { namespace ui {", *enums, "#ifdef NEO_DESIGNER_LAYOUT_DATA"]
+               '#include "DesignerTypes.h"', "namespace panel { namespace ui {", *enums, f'constexpr uint16_t HoldMs = {settings.get("holdMs", 600)};', "#ifdef NEO_DESIGNER_LAYOUT_DATA"]
     content += definitions
     for page, elements in rows.items():
         if elements:
@@ -358,7 +409,7 @@ def build_output(project, clip_previews=False, resource_limit=None):
     for page, elements in rows.items():
         content.append(f"    {{layout{page}, {len(elements)}}}," if elements else "    {nullptr, 0},")
     content += ["};", "#endif", "} }", ""]
-    return "\n".join(content), {"bytes": total_asset_bytes, "assets": stats, "previews": preview_cache}
+    return "\n".join(content), {"bytes": total_asset_bytes, "budget": budget, "assets": stats, "previews": preview_cache}
 
 
 def partition_size(filename):
@@ -370,4 +421,18 @@ def partition_size(filename):
 
 
 if __name__ == "__main__":
-    print(build_output(json.loads((HERE / "default.json").read_text()))[0], end="")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--asset-report", action="store_true", help="Print unique image sizes instead of the C++ layout")
+    args = parser.parse_args()
+    header, report = build_output(json.loads((HERE / "default.json").read_text()))
+    if args.asset_report:
+        unique = {}
+        for layers in report["assets"].values():
+            for asset in layers.values():
+                for resource in [asset, *asset.get("variants", {}).values()]:
+                    if "resource" in resource:
+                        unique[resource["resource"]] = {k: v for k, v in resource.items() if k != "variants"}
+        print(json.dumps({"bytes": report["bytes"], "budget": report["budget"],
+                          "assets": list(unique.values())}, indent=2))
+    else:
+        print(header, end="")

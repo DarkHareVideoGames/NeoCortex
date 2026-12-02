@@ -1,5 +1,7 @@
 const slots = ['PRE1', 'PRE2', 'CAP', 'CAB', 'POST1', 'POST2', 'POST3'];
 const models = ['Compressor', 'Overdrive', 'Brit 800', 'Vintage 4×12', 'Chorus', 'Delay', 'Hall Reverb'];
+const modelArt = ['compressor','overdrive','cap','cab','chorus','delay','reverb'];
+const initialActive = [true, false, true, true, false, true, false];
 const presetNames = ['Studio Clean', 'Glass Chorus', 'Velvet Drive', 'Ambient Bloom',
   'Warm Crunch', 'Night Lead', 'Tape Echo', 'Midnight Drive', 'Ocean Reverb'];
 const number = n => String(n).padStart(2, '0');
@@ -10,7 +12,8 @@ export const notes = ['A', 'A#', 'B', 'C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G',
 export const effects = slots.map((slot, i) => `${slot} · ${models[i]}`);
 export const sim = {
   preset: 8, note: 'A', cents: 0, signal: true, connected: true, dirty: false,
-  locked: false, effect: 0, active: [true, false, true, true, false, true, false],
+  locked: false, effect: 0, active: [...initialActive], empty: Array(7).fill(false),
+  footswitch: 0, capture: 'Brit 800', ir: 'Vintage 4×12', saveState: 'auto', renameOptions: false, saveReturn: 'Performance',
   values: [0.62, 0.46, 0.28], parameterPage: 0, muted: false, frequency: 440,
   brightness: 85, firstPreset: 6, firstDevice: 0, browserReturn: 'Performance',
   saved: true, scanning: false, auto: true, release: false, selected: 0, alias: '',
@@ -29,7 +32,18 @@ export function reading(key, i, screen) {
   switch (key) {
     case 'preset.name': return data(name(sim.preset));
     case 'preset.number': return data(number(sim.preset), sim.preset, true);
-    case 'preset.bank': return data('BANCO CAP 2', 2, true);
+    case 'preset.bank': return data('2', 2, true);
+    case 'preset.footswitch': return data(!sim.connected || sim.footswitch < 0 ? '' : sim.footswitch < 2 ? 'FS I' : 'FS II');
+    case 'project.save_icon': case 'project.save_visible': return ok(sim.dirty || sim.saveState !== 'auto');
+    case 'project.save_options': return ok(sim.saveState === 'error' || sim.dirty && sim.saveState === 'auto');
+    case 'project.rename_options': return ok(sim.renameOptions);
+    case 'effect.art': return data(sim.empty[i] ? 'empty' : valid || sim.connected ? modelArt[i] : 'generic');
+    case 'effect.caption': return data(sim.empty[i] || !sim.connected ? '' : models[i]);
+    case 'effect.capture': return data(sim.connected ? sim.capture : '');
+    case 'effect.ir': return data(sim.connected ? sim.ir : '');
+    case 'selection.name':
+      return data(['EMPTY', models[sim.effect], 'Variant A', 'Variant B', 'Variant C'][i]);
+    case 'selection.available': return ok(true);
     case 'preset.known': case 'preset.named': return ok(true);
     case 'preset.ready': case 'view.unlocked': return ok(sim.connected && !sim.locked);
     case 'preset.list.name': return data(name(listNumber));
@@ -59,11 +73,11 @@ export function reading(key, i, screen) {
     case 'bluetooth.auto': return data(sim.auto ? 'AUTO ON' : 'AUTO OFF', 0, sim.auto);
     case 'bluetooth.release': return data(sim.release ? 'RESUME BLE' : 'RELEASE BLE', 0, sim.release);
     case 'bluetooth.saved': return ok(sim.saved);
-    case 'effect.active': return data(sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.active[i]));
-    case 'effect.off': return ok(!sim.active[i]);
+    case 'effect.active': return data(sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.connected && sim.active[i] && !sim.empty[i]));
+    case 'effect.off': return ok(sim.connected && !sim.active[i] && !sim.empty[i]);
     case 'effect.name': return data(models[i]);
     case 'effect.slot': return data(slots[i]);
-    case 'effect.status': return data(sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.active[i]));
+    case 'effect.status': return data(!sim.connected ? '?' : sim.empty[i] ? 'VAZIO' : sim.active[i] ? 'ON' : 'OFF', 0, Boolean(sim.connected && sim.active[i] && !sim.empty[i]));
     case 'effect.parameter.name': return data(['Gain', 'Level', 'Mix', 'Bass', 'Mid', 'Treble'][param]);
     case 'effect.parameter.value': return data(`${Math.round(sim.values[i] * 100)}%`, sim.values[i]);
     case 'effect.parameter.position': return data('', sim.values[i]);
@@ -88,7 +102,7 @@ export function enabled(e, screen) {
   return !e.enabled || reading(e.enabled, e.index ?? 0, screen).active;
 }
 
-const destinations = ['Browser', 'Signal', 'Settings', 'Bluetooth', 'Performance', 'Save'];
+const destinations = ['Browser', 'Signal', 'Settings', 'Bluetooth', 'Performance', 'Save', 'Menu', 'Save'];
 export const trackActions = new Set(['parameter.adjust', 'settings.brightness']);
 
 export function invoke(e, screen, relative, held = 0) {
@@ -113,10 +127,11 @@ export function invoke(e, screen, relative, held = 0) {
         sim.browserReturn = screen;
         sim.firstPreset = limit(sim.preset - 3, 0, 59);
       }
-      if (i === 5 && !isReady) break;
+      if (i === 5 || i === 7) { sim.renameOptions = i === 7; sim.saveReturn = screen; }
       next = destinations[i] ?? screen;
       sim.message = '';
       break;
+    case 'preset.header_swipe': load(relative < 0 ? sim.preset % 64 + 1 : (sim.preset + 62) % 64 + 1); break;
     case 'preset.previous': load((sim.preset + 62) % 64 + 1); break;
     case 'preset.next': load(sim.preset % 64 + 1); break;
     case 'preset.choose':
@@ -132,16 +147,26 @@ export function invoke(e, screen, relative, held = 0) {
     case 'preset.save': sim.target = sim.preset; sim.confirm = 'CONFIRMAR SUBSTITUICAO'; sim.message = ''; next = 'Confirm'; break;
     case 'preset.copy': sim.copy = true; sim.browserReturn = 'Save'; next = 'Browser'; break;
     case 'preset.rename': sim.target = sim.preset; sim.draft = ''; next = 'Name'; break;
-    case 'preset.cancel': sim.copy = false; next = 'Signal'; break;
+    case 'preset.cancel': sim.copy = false; next = sim.saveReturn; break;
+    case 'preset.discard': sim.confirm = 'CONFIRMAR RESTAURO'; next = 'Confirm'; break;
     case 'tuner.open': if (isReady) { sim.muted = false; next = 'Tuner'; } break;
     case 'tuner.close': if (isReady) next = 'Performance'; break;
     case 'tuner.mute': if (isReady) sim.muted = !sim.muted; break;
     case 'tuner.reference': if (isReady) sim.frequency = limit(sim.frequency + (held >= 500 ? -1 : 1), 400, 480); break;
+    case 'effect.edit':
+      if (isReady) { sim.effect = i; next = sim.empty[i] ? 'Selection' : 'Parameters'; }
+      break;
+    case 'effect.select': if (isReady) next = 'Selection'; break;
+    case 'selection.back': next = 'Performance'; break;
+    case 'selection.choose':
+      if (isReady) { sim.empty[sim.effect] = i === 0; sim.dirty = true; next = 'Performance'; }
+      break;
     case 'effect.toggle':
       if (isReady) {
         sim.effect = i;
         if (screen === 'Signal' && held >= 500 && sim.active[i]) next = 'Parameters';
-        else { sim.active[i] = !sim.active[i]; sim.dirty = true; }
+        else if (sim.empty[i]) next = 'Selection';
+        else { sim.active[i] = !sim.active[i]; sim.dirty = sim.active.some((a,n) => a !== initialActive[n]); }
       }
       break;
     case 'parameter.adjust': if (isReady) { sim.values[i] = relative; sim.dirty = true; } break;
@@ -174,6 +199,11 @@ export function invoke(e, screen, relative, held = 0) {
     case 'confirm.cancel': next = sim.confirm === 'CONFIRMAR MUDANCA' ? 'Performance' : 'Save'; sim.copy = false; break;
     case 'confirm.accept':
       if (sim.confirm === 'CONFIRMAR MUDANCA') sim.preset = sim.target;
+      if (sim.confirm === 'CONFIRMAR RESTAURO') { sim.active = [...initialActive]; sim.empty.fill(false); }
+      if (sim.confirm === 'CONFIRMAR SUBSTITUICAO' && !sim.copy) {
+        sim.saveState = 'saved';
+        sim.savedAt = performance.now();
+      }
       sim.dirty = false;
       sim.copy = false;
       next = 'Performance';

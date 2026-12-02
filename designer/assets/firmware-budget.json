@@ -1,0 +1,222 @@
+{
+  "bytes": 122230,
+  "budget": 153600,
+  "assets": [
+    {
+      "name": "icons-bluetooth",
+      "width": 11,
+      "height": 11,
+      "bits": 1,
+      "bytes": 36,
+      "resource": "0"
+    },
+    {
+      "name": "icons-lock",
+      "width": 15,
+      "height": 15,
+      "bits": 1,
+      "bytes": 62,
+      "resource": "1"
+    },
+    {
+      "name": "icons-save",
+      "width": 20,
+      "height": 20,
+      "bits": 1,
+      "bytes": 104,
+      "resource": "2"
+    },
+    {
+      "name": "amps-capture",
+      "width": 125,
+      "height": 47,
+      "bits": 16,
+      "bytes": 12485,
+      "resource": "3"
+    },
+    {
+      "name": "cabinets-4",
+      "width": 82,
+      "height": 82,
+      "bits": 16,
+      "bytes": 14289,
+      "resource": "4"
+    },
+    {
+      "name": "pedals-cap",
+      "width": 38,
+      "height": 72,
+      "bits": 16,
+      "bytes": 5814,
+      "resource": "5"
+    },
+    {
+      "name": "pedals-cab",
+      "width": 38,
+      "height": 72,
+      "bits": 16,
+      "bytes": 5814,
+      "resource": "6"
+    },
+    {
+      "name": "pedals-generic",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4050,
+      "resource": "7"
+    },
+    {
+      "name": "pedals-gate",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4108,
+      "resource": "8"
+    },
+    {
+      "name": "pedals-compressor",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4188,
+      "resource": "9"
+    },
+    {
+      "name": "pedals-overdrive",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4246,
+      "resource": "10"
+    },
+    {
+      "name": "pedals-distortion",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4268,
+      "resource": "11"
+    },
+    {
+      "name": "pedals-fuzz",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4230,
+      "resource": "12"
+    },
+    {
+      "name": "pedals-boost",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4246,
+      "resource": "13"
+    },
+    {
+      "name": "pedals-eq",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4206,
+      "resource": "14"
+    },
+    {
+      "name": "pedals-chorus",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4222,
+      "resource": "15"
+    },
+    {
+      "name": "pedals-phaser",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4224,
+      "resource": "16"
+    },
+    {
+      "name": "pedals-flanger",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4214,
+      "resource": "17"
+    },
+    {
+      "name": "pedals-tremolo",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4224,
+      "resource": "18"
+    },
+    {
+      "name": "pedals-delay",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4196,
+      "resource": "19"
+    },
+    {
+      "name": "pedals-reverb",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4200,
+      "resource": "20"
+    },
+    {
+      "name": "pedals-pitch",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4238,
+      "resource": "21"
+    },
+    {
+      "name": "pedals-utility",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4104,
+      "resource": "22"
+    },
+    {
+      "name": "pedals-wah",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4146,
+      "resource": "23"
+    },
+    {
+      "name": "pedals-filter",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4182,
+      "resource": "24"
+    },
+    {
+      "name": "pedals-doubler",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 4156,
+      "resource": "25"
+    },
+    {
+      "name": "pedals-empty",
+      "width": 48,
+      "height": 72,
+      "bits": 8,
+      "bytes": 3978,
+      "resource": "26"
+    }
+  ]
+}

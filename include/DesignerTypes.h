@@ -21,6 +21,8 @@ struct Asset {
     const uint8_t* mask;
 };
 
+struct AssetVariant { const char* key; const Asset* asset; };
+
 struct Element {
     Rect rect, touch;
     Kind kind;
@@ -34,6 +36,14 @@ struct Element {
     bool compact;
     const char* text;
     const Asset* asset;
+    const AssetVariant* variants;
+    uint8_t variantCount;
+    Action longAction;
+    uint8_t longArg;
+    uint16_t pulseMs;
+    uint8_t pulseMin, pulseMax;
+    uint16_t yellowColor, purpleColor, successColor, errorColor;
+    bool maskTint, dim, footswitch;
 };
 
 struct Layout {
@@ -48,6 +58,7 @@ struct Hit {
 };
 
 Hit hit(Page page, Point point);
+Hit longHit(Page page, Point point);
 Hit hit(Page page, Point point, Action only);
 Point target(Page page, Hit hit);
 } }

@@ -170,7 +170,7 @@ int onGapEvent(ble_gap_event* gap, void*) {
     if (receiver.ingest(data, length, millis(), event)) {
         event.presetEpoch = event.valid && event.type == nano::PresetChange ?
             presetEpoch.fetch_add(1) + 1 : presetEpoch.load();
-        if (event.valid && event.hasNames) xQueueOverwrite(catalogue, &receiver.catalogue());
+        if (event.valid && (event.hasNames || event.hasSlotNames)) xQueueOverwrite(catalogue, &receiver.catalogue());
         if (xQueueSend(incoming, &event, 0) != pdTRUE) ++dropped;
     }
     return 0;
@@ -698,7 +698,7 @@ bool begin() {
             device::wellFormed(stored)) manager.saved = stored;
     }
     incoming = xQueueCreate(24, sizeof(nano::Event));
-    catalogue = xQueueCreate(1, sizeof(nano::PresetNames));
+    catalogue = xQueueCreate(1, sizeof(nano::Catalogue));
     outgoing = xQueueCreate(12, sizeof(Write));
     results = xQueueCreate(12, sizeof(Result));
     if (!candidates || !actions || !views || !attributeMutex || !incoming || !catalogue || !outgoing || !results ||
@@ -747,7 +747,7 @@ bool send(uint32_t type, const uint8_t* payload, size_t size, Access access, uin
 }
 
 bool read(nano::Event& event) { return incoming && xQueueReceive(incoming, &event, 0) == pdTRUE; }
-bool takeCatalogue(nano::PresetNames& names) { return catalogue && xQueueReceive(catalogue, &names, 0) == pdTRUE; }
+bool takeCatalogue(nano::Catalogue& names) { return catalogue && xQueueReceive(catalogue, &names, 0) == pdTRUE; }
 bool result(Result& result) { return results && xQueueReceive(results, &result, 0) == pdTRUE; }
 bool connected() { return ready.load(); }
 unsigned generation() { return connections.load(); }

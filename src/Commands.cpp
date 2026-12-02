@@ -53,6 +53,13 @@ size_t tuner(bool on, float hz, bool muted, uint8_t* out) {
     return 11;
 }
 
+size_t effect(unsigned slot, uint32_t model, uint8_t* out) {
+    // FxTypeValue { 3: slot, 4: model type }, from the MIT-licensed Nano Cortex controller.
+    out[0] = 0x18; out[1] = slot;
+    out[2] = 0x20;
+    return 3 + varint(model, out + 3);
+}
+
 size_t parameter(unsigned slot, unsigned index, float value, uint8_t* out) {
     if (slot == 2) {
         const unsigned id = index == 5 ? 10 : index;

@@ -1,5 +1,5 @@
 import {paint} from './draw.js';
-import {effects, enabled, invoke, notes, shown, sim, trackActions} from './simulation.js';
+import {effects, enabled, invoke, notes, reading, shown, sim, trackActions} from './simulation.js';
 
 const $ = id => document.getElementById(id);
 const read = async url => {
@@ -15,7 +15,12 @@ const [contract, original, session, current] = await Promise.all(
   throw error;
 });
 
-let project = current || original;
+function withRequiredScreens(candidate) {
+  candidate.screens.Menu ??= [];
+  candidate.screens.Selection ??= [];
+  return candidate;
+}
+let project = withRequiredScreens(current || original);
 let screen = 'Performance';
 let selected = new Set();
 let preview = false;
@@ -348,20 +353,30 @@ function renderProperties() {
       });
     }))),
     numeric('Índice de dados (base 0)', 'index', 0, maxIndex, 0),
-    field('Ação', selectControl([['','—'], ...Object.keys(contract.actions).filter(a => contract.actions[a][screen])
-      .map(a => [a,a])], e.action || '', value => mutate(() => {
-      if (value) { e.action = value; e.arg = contract.actions[value][screen][0]; }
-      else { delete e.action; delete e.arg; }
-    }))),
-    ...(e.action && contract.actions[e.action][screen].length > 1 ?
-      [field('Argumento da ação', selectControl(contract.actions[e.action][screen].map(arg =>
-        [String(arg), e.action === 'screen.navigate' ? contract.navigation[arg] : String(arg)]), String(e.arg ?? 0),
-      value => set('arg', Number(value))))] : []),
+    ...[['action','arg','Toque curto'], ['longAction','longArg','Toque prolongado']].flatMap(([key,arg,name]) => [
+      field(name, selectControl([['','—'], ...Object.keys(contract.actions).filter(a => contract.actions[a][screen])
+        .map(a => [a,a])], e[key] || '', value => mutate(() => {
+        if (value) { e[key] = value; e[arg] = contract.actions[value][screen][0]; }
+        else { delete e[key]; delete e[arg]; }
+      }))),
+      ...(e[key] && contract.actions[e[key]][screen].length > 1 ?
+        [field(`${name} · argumento`, selectControl(contract.actions[e[key]][screen].map(value =>
+          [String(value), e[key] === 'screen.navigate' ? contract.navigation[value] : String(value)]),
+          String(e[arg] ?? 0), value => set(arg, Number(value))))] : [])
+    ]),
     check('Área de toque independente', inputControl({type: 'checkbox', disabled: screen === 'Calibrate'}, Boolean(e.touch), value => {
       if (value) set('touch', geometry(e));
       else set('touch', '');
     })),
     ...(e.touch ? [rectFields(e.touch, ['Toque X', 'Y', 'Larg.', 'Alt.'], [width, height], value => set('touch', value))] : [])));
+
+  if (e.footswitch) controls.push(propertyDetails('footswitch', 'Cores do footswitch',
+    color('Amarelo A','yellowColor','#e8cc42'), color('Roxo B','purpleColor','#a35ddb')));
+  if (e.binding === 'project.save_icon') controls.push(propertyDetails('pulse', 'Animação de SAVE',
+    numeric('Ciclo (ms)', 'pulseMs', 0, 10000, 1800),
+    numeric('Luminosidade mínima (%)', 'pulseMin', 0, e.pulseMax ?? 100, 25),
+    numeric('Luminosidade máxima (%)', 'pulseMax', e.pulseMin ?? 25, 100, 100),
+    color('Confirmado','successColor','#80cc90'), color('Erro','errorColor','#be2828')));
 
   if (['Image','Icon'].includes(e.type)) {
     const asset = project.assets[e.asset];
@@ -374,6 +389,10 @@ function renderProperties() {
       controlsImage.push(image, el('p', {className: 'hint'}, `${asset.w} × ${asset.h} de origem · ${estimate ? bytes(estimate.bytes) : e.visible === false ? '0 B (oculta)' : 'a calcular…'}`),
         select('Formato', 'format', Object.entries(contract.formats), 'rgb565'),
         select('Transparência', 'transparency', [['mask','Máscara'],['key','Cor-chave'],['none','Opaco']], 'mask'));
+      if (asset.original) controlsImage.push(button('Guardar original','Descarregar o ficheiro importado',() => {
+        const raw = Uint8Array.from(atob(asset.original), c => c.charCodeAt(0));
+        download(asset.name,raw,'application/octet-stream');
+      }));
       if (e.transparency === 'key') controlsImage.push(color('Cor-chave', 'key', '#ff00ff'));
       const crop = e.crop ?? [0,0,asset.w,asset.h];
       controlsImage.push(el('h2', {}, 'Recorte na origem'),
@@ -381,6 +400,13 @@ function renderProperties() {
         el('p', {className: 'hint'}, 'Arrasta sobre a imagem para escolher o recorte.'),
         rectFields(crop, ['Recorte X', 'Recorte Y', 'Larg. recorte', 'Alt. recorte'], [asset.w, asset.h], value => set('crop', value)),
         button('Repor recorte', 'Usar a imagem completa', () => set('crop', '')));
+    }
+    controlsImage.push(button('Abrir biblioteca','Escolher imagem',() => openLibrary(e)),
+      check('Máscara colorida', inputControl({type:'checkbox'}, Boolean(e.maskTint), value => set('maskTint',value))),
+      check('Escurecer em bypass', inputControl({type:'checkbox'}, Boolean(e.dim), value => set('dim',value))));
+    if (e.variants) for (const [family,id] of Object.entries(e.variants)) {
+      controlsImage.push(field(family, selectControl(Object.entries(project.assets).map(([k,a]) => [k,a.name]), id,
+        value => mutate(() => { e.variants[family] = value; }))));
     }
     controls.push(propertyDetails('resource', 'Imagem e recorte', ...controlsImage));
     if (!panel.querySelector('[data-property=resource]')) open.add('resource');
@@ -398,11 +424,15 @@ function renderGrid() {
 }
 
 function imageFor(e) {
-  if (!e.asset || !project.assets[e.asset]) return {};
-  const estimate = stats?.assets?.[screen]?.[e.id];
+  const family = reading(e.binding,e.index ?? 0,screen).text;
+  const variant = e.variants?.[family];
+  const id = variant ?? e.asset;
+  if (!id || !project.assets[id]) return {};
+  const statsEntry = stats?.assets?.[screen]?.[e.id];
+  const estimate = variant ? statsEntry?.variants?.[family] : statsEntry;
   const data = estimate && stats.previews[estimate.resource];
-  const source = data || project.assets[e.asset].png;
-  const key = data ? `preview-${screen}-${estimate.resource}` : e.asset;
+  const source = data || project.assets[id].png;
+  const key = data ? `preview-${screen}-${estimate.resource}` : id;
   if (!imageCache.has(key)) {
     const image = new Image();
     image.onload = () => drawing.batchDraw();
@@ -457,7 +487,7 @@ function draw() {
   renderGrid();
   if ($('touch-zones').checked && !preview) {
     for (const e of elements()) {
-      if (!e.action || e.visible === false) continue;
+      if ((!e.action && !e.longAction) || e.visible === false) continue;
       const [x,y,w,h] = bounds(e);
       overlay.add(new Konva.Rect({x,y,width:w,height:h, stroke:'#80cc90', strokeWidth: 0.7,
         dash:[3,2], listening:false, opacity:selected.has(e.id) ? 1 : 0.5}));
@@ -536,7 +566,7 @@ transformer.on('transformend', () => mutate(() => {
 }));
 
 function actionAt(p, include = () => true) {
-  return [...elements()].reverse().find(e => e.action && include(e) && shown(e, screen) && enabled(e, screen) && within(p, bounds(e)));
+  return [...elements()].reverse().find(e => (e.action || e.longAction) && include(e) && shown(e, screen) && enabled(e, screen) && within(p, bounds(e)));
 }
 function simulate(e, relative, held) {
   const target = invoke(e, screen, relative, held);
@@ -550,7 +580,13 @@ stage.on('mousedown touchstart', event => {
   if (!p) return;
   if (preview) {
     const e = actionAt(p);
-    contact = {id: e?.id, start: p, at: performance.now(), swipe: actionAt(p, a => a.action === 'preset.swipe')};
+    const target = contact = {id: e?.id, start: p, at: performance.now(),
+      swipe: actionAt(p, a => ['preset.swipe','preset.header_swipe'].includes(a.action))};
+    if (e?.longAction) target.timer = setTimeout(() => {
+      if (contact !== target || target.dragged) return;
+      target.consumed = true;
+      simulate({...e, action:e.longAction, arg:e.longArg}, 0, performance.now() - target.at);
+    }, project.pedalboard?.holdMs ?? 600);
     if (e && trackActions.has(e.action)) simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
     else draw();
     return;
@@ -566,7 +602,8 @@ stage.on('mousemove touchmove', () => {
   if (!p) return;
   if (preview && contact) {
     const e = elements().find(e => e.id === contact.id);
-    if (e && trackActions.has(e.action)) simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
+    if (Math.max(Math.abs(p.x-contact.start.x),Math.abs(p.y-contact.start.y)) >= 14) contact.dragged = true;
+    if (e && !contact.consumed && trackActions.has(e.action)) simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
     return;
   }
   if (!marquee) return;
@@ -578,10 +615,21 @@ stage.on('mouseup touchend', () => {
   if (preview && contact) {
     const touch = contact;
     contact = null;
-    const e = actionAt(p, a => a.id === touch.id);
-    const delta = p ? touch.start.y - p.y : 0;
-    if (touch.swipe && Math.abs(delta) >= 18) simulate(touch.swipe, Math.trunc(delta / 20) || Math.sign(delta));
-    else if (e && !trackActions.has(e.action)) simulate(e, 0, performance.now() - touch.at);
+    clearTimeout(touch.timer);
+    if (touch.consumed) return draw();
+    const e = actionAt(touch.start, a => a.id === touch.id);
+    const dy = p ? p.y - touch.start.y : 0, dx = p ? p.x - touch.start.x : 0;
+    const held = performance.now() - touch.at;
+    if (touch.swipe?.action === 'preset.swipe' && Math.abs(dy) >= 18)
+      simulate(touch.swipe, Math.trunc(-dy / 20) || -Math.sign(dy));
+    else if (touch.swipe?.action === 'preset.header_swipe' && Math.abs(dx) >= 30 && Math.abs(dx) > 2*Math.abs(dy))
+      simulate(touch.swipe, dx);
+    else if (e && !touch.dragged && !trackActions.has(e.action)) {
+      if (e.longAction && held >= (project.pedalboard?.holdMs ?? 600))
+        simulate({...e, action:e.longAction, arg:e.longArg}, 0, held);
+      else if (e.action) simulate(e, 0, held);
+      else draw();
+    }
     else if (screen === 'Calibrate' && ++sim.calibrate >= 4) changeScreen('Settings');
     else draw();
     return;
@@ -599,7 +647,7 @@ stage.on('mouseup touchend', () => {
   requestAnimationFrame(() => { marquee = null; render(); });
 });
 stage.on('mouseleave touchcancel', () => {
-  if (contact) { contact = null; draw(); }
+  if (contact) { clearTimeout(contact.timer); contact = null; draw(); }
   if (marquee) { marquee.rect.destroy(); marquee = null; overlay.batchDraw(); }
 });
 
@@ -655,8 +703,11 @@ function paste() {
         e.touch[0] = Math.min(width - e.touch[2], e.touch[0] + e.x - source.x);
         e.touch[1] = Math.min(height - e.touch[3], e.touch[1] + e.y - source.y);
       }
-      if (e.action && !contract.actions[e.action]?.[screen]?.includes(e.arg ?? 0)) { delete e.action; delete e.arg; }
+      for (const [action,arg] of [['action','arg'],['longAction','longArg']])
+        if (e[action] && !contract.actions[e[action]]?.[screen]?.includes(e[arg] ?? 0)) { delete e[action]; delete e[arg]; }
       if (e.asset && !project.assets[e.asset]) { delete e.asset; delete e.crop; }
+      if (e.variants) for (const [key,id] of Object.entries(e.variants))
+        if (!project.assets[id]) delete e.variants[key];
       elements().push(e);
       selected.add(e.id);
     }
@@ -726,7 +777,7 @@ async function openFile(file) {
   try {
     const candidate = JSON.parse(await file.text());
     await api('assets', {project:candidate});
-    mutate(() => { project = candidate; selected.clear(); });
+    mutate(() => { project = withRequiredScreens(candidate); selected.clear(); });
     status(`Aberto: ${file.name}`);
   } catch (error) { status(error.message,true); }
 }
@@ -818,7 +869,8 @@ const setPreview = () => {
 
 const simInputs = {
   'sim-preset':'preset', 'sim-note':'note', 'sim-cents':'cents', 'sim-signal':'signal',
-  'sim-ble':'connected','sim-dirty':'dirty','sim-lock':'locked','sim-effect':'effect'
+  'sim-ble':'connected','sim-dirty':'dirty','sim-lock':'locked','sim-effect':'effect',
+  'sim-footswitch':'footswitch','sim-capture':'capture','sim-ir':'ir','sim-save':'saveState'
 };
 
 function syncSimulation() {
@@ -828,6 +880,9 @@ function syncSimulation() {
     else input.value = sim[key];
   }
   $('sim-active').checked = sim.active[sim.effect];
+  $('sim-empty').checked = sim.empty[sim.effect];
+  $('hold-ms').value = project.pedalboard?.holdMs ?? 600;
+  $('budget-kib').value = project.pedalboard?.budgetKiB ?? 150;
   $('cents').textContent = sim.cents > 0 ? `+${sim.cents}` : String(sim.cents);
 }
 $('sim-note').append(...options(notes.map(note => [note,note])));
@@ -837,8 +892,9 @@ for (const [id,key] of Object.entries(simInputs)) {
   control.addEventListener(id === 'sim-cents' ? 'input' : 'change', () => {
     if (control.type === 'checkbox') sim[key] = control.checked;
     else if (key === 'preset') sim.preset = clamp(Math.round(control.valueAsNumber || sim.preset),1,64);
-    else if (key === 'effect' || key === 'cents') sim[key] = Number(control.value);
+    else if (key === 'effect' || key === 'cents' || key === 'footswitch') sim[key] = Number(control.value);
     else sim[key] = control.value;
+    if (key === 'saveState') sim.savedAt = undefined;
     if (key === 'preset') {
       sim.firstPreset = clamp(sim.preset-3,0,59);
       sim.target = sim.preset;
@@ -849,8 +905,53 @@ for (const [id,key] of Object.entries(simInputs)) {
 }
 $('sim-active').onchange = () => { sim.active[sim.effect] = $('sim-active').checked; draw(); };
 
+$('sim-empty').onchange = () => { sim.empty[sim.effect] = $('sim-empty').checked; draw(); };
+for (const [id,key,min,max,defaultValue] of [['hold-ms','holdMs',250,2000,600],['budget-kib','budgetKiB',1,1024,150]]) {
+  $(id).onchange = () => mutate(() => {
+    project.pedalboard ??= {};
+    project.pedalboard[key] = clamp($(id).valueAsNumber || defaultValue,min,max);
+  });
+}
+setInterval(() => {
+  if (sim.savedAt && performance.now() - sim.savedAt >= 1000) {
+    sim.saveState = 'auto'; sim.savedAt = undefined; syncSimulation(); draw();
+  } else if (sim.dirty && sim.saveState === 'auto' && ['Performance','Confirm','Save'].includes(screen))
+    drawing.batchDraw();
+}, 50);
+
+function openLibrary(target = null) {
+  const family = target && reading(target.binding, target.index ?? 0, screen).text;
+  const variant = family && target.variants?.[family];
+  $('asset-library-mode').textContent = target ? `Substituir imagem de ${target.id}${variant ? ' · ' + family : ''}` :
+    'Seleciona uma imagem para a inserir no ecrã.';
+  const grid = $('asset-grid');
+  grid.replaceChildren();
+  for (const [id,asset] of Object.entries(project.assets)) {
+    const choice = button(asset.name, asset.name, () => {
+      mutate(() => {
+        if (target) {
+          if (variant) target.variants[family] = id;
+          else { target.asset = id; delete target.crop; }
+        }
+        else {
+          const scale = Math.min(1, 125/asset.w, 82/asset.h);
+          const w = Math.round(asset.w * scale);
+          const h = Math.round(asset.h * scale);
+          const e = {id:temporaryId('imagem'),type:'Image',asset:id,x:10,y:62,w:Math.max(1,w),h:Math.max(1,h)};
+          elements().push(e); selectId(e.id);
+        }
+      });
+      $('assets-dialog').close();
+    });
+    choice.prepend(el('img',{src:`data:image/png;base64,${asset.png}`,alt:'',loading:'lazy'}));
+    grid.append(choice);
+  }
+  $('assets-dialog').showModal();
+}
+$('asset-library').onclick = () => openLibrary();
+
 const screenOrder = ['Performance', 'Tuner', 'Browser', 'Signal', 'Parameters', 'Save', 'Settings',
-  'Bluetooth', 'Calibrate', 'Name', 'Confirm', 'Alias'];
+  'Bluetooth', 'Calibrate', 'Name', 'Confirm', 'Alias', 'Menu', 'Selection'];
 for (const id of screenOrder) {
   const title = contract.screens[id];
   const page = button(title,title,() => changeScreen(id));

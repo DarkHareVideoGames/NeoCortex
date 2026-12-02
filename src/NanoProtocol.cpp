@@ -174,6 +174,7 @@ void parseDetails(const Field& field, PresetDetails& details) {
         if (n == 9 && value <= 5) details.bank = value;
         if (n == 11 && value <= 5) details.capture = value;
         if (n == 12 && value <= 5) details.cabinet = value;
+        if (n == 37) details.fourPresetMode = value != 0;
         if (n == 41) details.dirty = value != 0;
         if (n == 44 && value <= 255) details.controls[5] = value;
         if (n >= 48 && n <= 52 && value <= UINT32_MAX) details.models[n - 48] = value;
@@ -195,7 +196,7 @@ void parseDetails(const Field& field, PresetDetails& details) {
 }
 
 bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
-           PresetNames* names) {
+           Catalogue* names) {
     Reader reader{payload, payload + length};
     bool hasNames = false;
     // The editor treats omitted proto3 false/zero values as defaults. Keep raw
@@ -222,6 +223,7 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
                 event.presetIndex = field.value;
             }
             if (field.number == 18 && field.wire == 2) hasNames = true;
+            if ((field.number == 17 || field.number == 19) && field.wire == 2) event.hasSlotNames = true;
             if (field.number == 46 && field.wire == 5) event.hz = readFloat(field);
             if (field.number == 63 && field.wire == 0) event.muted = field.value != 0;
         }
@@ -232,6 +234,8 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
         if (type == PresetChange && field.wire == 0 && field.number >= 5 && field.number <= 8) {
             event.details.assignments[field.number - 5] = field.value < PresetCount ? field.value : -1;
         }
+        if (type == PresetChange && field.number == 9 && field.wire == 0)
+            event.footswitch = field.value <= 4 ? field.value : 4;
         if ((type == PresetAck || type == RenameResponse) && field.number == 4 && field.wire == 0) {
             event.ok = field.value == 1;
         }
@@ -248,19 +252,32 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
     }
     if (type == StateResponse && length == 0) return false;
     event.hasNames = hasNames;
-    if (names && hasNames) {
-        // Keep the catalogue from the last complete response if parsing failed.
-        memset(*names, 0, sizeof(*names));
-        size_t index = 0;
+    if (names && (hasNames || event.hasSlotNames)) {
+        // Commit the catalogue only after the whole protobuf message was validated.
+        if (hasNames) memset(names->presets, 0, sizeof(names->presets));
+        size_t preset = 0, capture = 0, cabinet = 0;
         reader.cursor = payload;
-        while (reader.cursor != reader.end && index < PresetCount) {
+        while (reader.cursor != reader.end) {
             Field field;
             if (!reader.next(field)) break;
-            if (field.number == 18 && field.wire == 2) nameFromRecord(field, (*names)[index++]);
+            if (field.wire != 2) continue;
+            if (field.number == 18 && preset < PresetCount) nameFromRecord(field, names->presets[preset++]);
+            if (field.number == 17 && capture < CaptureCount) {
+                auto& name = names->captures[capture++];
+                name[0] = 0;
+                nameFromRecord(field, name, 2);
+            }
+            if (field.number == 19 && cabinet < CabinetCount) {
+                auto& name = names->cabinets[cabinet++];
+                name[0] = 0;
+                nameFromRecord(field, name);
+            }
         }
+        if (capture) for (; capture < CaptureCount; ++capture) names->captures[capture][0] = 0;
+        if (cabinet) for (; cabinet < CabinetCount; ++cabinet) names->cabinets[cabinet][0] = 0;
     }
     if (names && (type == StateResponse || type == PresetChange)) {
-        memcpy(event.presetName, (*names)[event.presetIndex], PresetNameSize);
+        memcpy(event.presetName, names->presets[event.presetIndex], PresetNameSize);
     }
     return true;
 }
@@ -268,7 +285,7 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
 void Receiver::reset() {
     active_ = false;
     used_ = 0;
-    memset(names_, 0, sizeof(names_));
+    memset(&names_, 0, sizeof(names_));
 }
 
 bool Receiver::ingest(const uint8_t* packet, size_t length, uint32_t now, Event& event) {
