@@ -1,22 +1,14 @@
 {
-  "bytes": 122230,
+  "bytes": 139354,
   "budget": 153600,
   "assets": [
-    {
-      "name": "icons-bluetooth",
-      "width": 11,
-      "height": 11,
-      "bits": 1,
-      "bytes": 36,
-      "resource": "0"
-    },
     {
       "name": "icons-lock",
       "width": 15,
       "height": 15,
       "bits": 1,
       "bytes": 62,
-      "resource": "1"
+      "resource": "0"
     },
     {
       "name": "icons-save",
@@ -24,7 +16,7 @@
       "height": 20,
       "bits": 1,
       "bytes": 104,
-      "resource": "2"
+      "resource": "1"
     },
     {
       "name": "amps-capture",
@@ -32,7 +24,7 @@
       "height": 47,
       "bits": 16,
       "bytes": 12485,
-      "resource": "3"
+      "resource": "2"
     },
     {
       "name": "cabinets-4",
@@ -40,7 +32,7 @@
       "height": 82,
       "bits": 16,
       "bytes": 14289,
-      "resource": "4"
+      "resource": "3"
     },
     {
       "name": "pedals-cap",
@@ -48,7 +40,7 @@
       "height": 72,
       "bits": 16,
       "bytes": 5814,
-      "resource": "5"
+      "resource": "4"
     },
     {
       "name": "pedals-cab",
@@ -56,7 +48,7 @@
       "height": 72,
       "bits": 16,
       "bytes": 5814,
-      "resource": "6"
+      "resource": "5"
     },
     {
       "name": "pedals-generic",
@@ -64,7 +56,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4050,
-      "resource": "7"
+      "resource": "6"
     },
     {
       "name": "pedals-gate",
@@ -72,7 +64,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4108,
-      "resource": "8"
+      "resource": "7"
     },
     {
       "name": "pedals-compressor",
@@ -80,7 +72,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4188,
-      "resource": "9"
+      "resource": "8"
     },
     {
       "name": "pedals-overdrive",
@@ -88,7 +80,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4246,
-      "resource": "10"
+      "resource": "9"
     },
     {
       "name": "pedals-distortion",
@@ -96,7 +88,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4268,
-      "resource": "11"
+      "resource": "10"
     },
     {
       "name": "pedals-fuzz",
@@ -104,7 +96,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4230,
-      "resource": "12"
+      "resource": "11"
     },
     {
       "name": "pedals-boost",
@@ -112,7 +104,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4246,
-      "resource": "13"
+      "resource": "12"
     },
     {
       "name": "pedals-eq",
@@ -120,7 +112,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4206,
-      "resource": "14"
+      "resource": "13"
     },
     {
       "name": "pedals-chorus",
@@ -128,7 +120,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4222,
-      "resource": "15"
+      "resource": "14"
     },
     {
       "name": "pedals-phaser",
@@ -136,7 +128,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4224,
-      "resource": "16"
+      "resource": "15"
     },
     {
       "name": "pedals-flanger",
@@ -144,7 +136,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4214,
-      "resource": "17"
+      "resource": "16"
     },
     {
       "name": "pedals-tremolo",
@@ -152,7 +144,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4224,
-      "resource": "18"
+      "resource": "17"
     },
     {
       "name": "pedals-delay",
@@ -160,7 +152,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4196,
-      "resource": "19"
+      "resource": "18"
     },
     {
       "name": "pedals-reverb",
@@ -168,7 +160,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4200,
-      "resource": "20"
+      "resource": "19"
     },
     {
       "name": "pedals-pitch",
@@ -176,7 +168,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4238,
-      "resource": "21"
+      "resource": "20"
     },
     {
       "name": "pedals-utility",
@@ -184,7 +176,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4104,
-      "resource": "22"
+      "resource": "21"
     },
     {
       "name": "pedals-wah",
@@ -192,7 +184,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4146,
-      "resource": "23"
+      "resource": "22"
     },
     {
       "name": "pedals-filter",
@@ -200,7 +192,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4182,
-      "resource": "24"
+      "resource": "23"
     },
     {
       "name": "pedals-doubler",
@@ -208,7 +200,7 @@
       "height": 72,
       "bits": 8,
       "bytes": 4156,
-      "resource": "25"
+      "resource": "24"
     },
     {
       "name": "pedals-empty",
@@ -216,7 +208,47 @@
       "height": 72,
       "bits": 8,
       "bytes": 3978,
+      "resource": "25"
+    },
+    {
+      "name": "icons-settings",
+      "width": 17,
+      "height": 17,
+      "bits": 1,
+      "bytes": 78,
       "resource": "26"
+    },
+    {
+      "name": "pedals-generic",
+      "width": 67,
+      "height": 112,
+      "bits": 4,
+      "bytes": 4722,
+      "resource": "27"
+    },
+    {
+      "name": "amps-capture",
+      "width": 130,
+      "height": 54,
+      "bits": 4,
+      "bytes": 4420,
+      "resource": "28"
+    },
+    {
+      "name": "cabinets-4",
+      "width": 112,
+      "height": 112,
+      "bits": 4,
+      "bytes": 7872,
+      "resource": "29"
+    },
+    {
+      "name": "icons-save",
+      "width": 16,
+      "height": 16,
+      "bits": 1,
+      "bytes": 68,
+      "resource": "30"
     }
   ]
 }

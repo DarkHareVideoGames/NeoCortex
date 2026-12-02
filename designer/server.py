@@ -24,6 +24,7 @@ BASELINE = dict(zip(ENVIRONMENTS, (728597, 728721)))
 ROUTES = {
     "/": HERE / "web/index.html",
     "/editor.js": HERE / "web/editor.js",
+    "/tuner.js": HERE / "web/tuner.js",
     "/draw.js": HERE / "web/draw.js",
     "/simulation.js": HERE / "web/simulation.js",
     "/style.css": HERE / "web/style.css",

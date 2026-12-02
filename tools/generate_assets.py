@@ -22,7 +22,7 @@ FAMILIES = {
     "wah": "#685b53", "filter": "#456e80", "doubler": "#635976",
     "empty": "#303438", "generic": "#4c535a", "cap": "#793c3b", "cab": "#454e5a",
 }
-ICONS = ("save", "bluetooth", "lock", "settings", "back", "warning", "add",
+ICONS = ("save", "bluetooth", "lock", "settings", "settings-neo", "back", "warning", "add",
          "connected", "disconnected")
 
 
@@ -117,6 +117,13 @@ def cabinet(count, size):
 def icon(name, size):
     a = Art(size)
     white = "white"
+    if name == "settings-neo":
+        points = [(8,1),(12,1),(13,4),(16,4),(18,6),(17,9),(19,11),(18,14),
+                  (15,14),(14,18),(11,19),(9,17),(6,18),(4,16),(5,13),(2,11),
+                  (2,8),(5,7),(5,4),(8,4)]
+        a.draw.polygon([(x*S,y*S) for x,y in points], fill=white)
+        a.circle(10,10,3,(0,0,0,0))
+        return a
     paths = {
         "save": [[(3,3),(14,3),(17,6),(17,17),(3,17),(3,3)],
                  [(6,3),(6,8),(13,8),(13,3)], [(6,17),(6,12),(14,12),(14,17)]],

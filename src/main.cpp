@@ -9,6 +9,8 @@
 #include "Panel.h"
 #include "generated/DesignerLayout.h"
 #include "Touch.h"
+#include "TunerDisplay.h"
+#include "LiveResource.h"
 #include "Transport.h"
 #include "fx_models.h"
 
@@ -20,10 +22,9 @@ using panel::Rect;
 using transport::Access;
 using transport::DeviceAction;
 
-constexpr uint32_t TunerExpiryMs = 750;
 constexpr uint32_t SliderIntervalMs = 60;
 constexpr uint32_t RequestTimeoutMs = 8000;
-constexpr const char* Version = "0.3";
+constexpr const char* Version = "0.4";
 
 const char* captureLabels[] = {"Gain", "Level", "Bass", "Mid", "Treble", "Capture Volume"};
 const char* cabinetLabels[] = {"Output", "High Pass", "Low Pass"};
@@ -48,18 +49,48 @@ int selectionSlot = -1;
 uint8_t firstChoice;
 
 bool connected, modeKnown, tunerMode;
+bool pairingOnboarding;
+uint32_t pairingScanAt;
 unsigned linkGeneration, count127, count128, count29, count2;
 bool trace;
 nano::Event pitch;
+tuner::Display tunerDisplay;
+struct TunerPrefs {
+    uint8_t version = 1, mode = 0, flags = 15, smoothing = 0, speed = 5, tolerance = 20;
+    uint8_t colors[3] = {0, 0, 0};
+    uint16_t timeout = 750;
+} tunerPrefs;
+constexpr uint16_t tunerColors[3][4] = {
+    {0xdefb, 0xffff, 0xeec8, 0x9dff},
+    {0x8672, 0x07e0, 0x7fff, 0xfee8},
+    {0xb945, 0xf945, 0xfb24, 0xa2fb}
+};
+uint32_t tunerFrameAt, tunerFrames, tunerPaintMax;
+uint32_t tunerPeriod, tunerLatencyMax;
 float referenceHz;
 int8_t muted = -1;
 int preset = -1;
 nano::PresetDetails details;
 bool detailsKnown, namesKnown;
 uint8_t lastCapture, lastCabinet;
+uint32_t selectorChangedAt;
+bool selectorAwaiting[2];
+int8_t selectorBank, selectorCapture, selectorCabinet;
+char resourceLabels[2][26];
+
+int captureIndex(const nano::PresetDetails& d) {
+    return d.capture && d.bank ? (d.bank - 1) * 5 + d.capture : 0;
+}
+
 nano::Catalogue catalogue;
 auto& names = catalogue.presets;
 int8_t activeFootswitch = -1;
+struct FootswitchCache {
+    uint8_t version = 1;
+    int8_t slot = -1;
+    int8_t preset = -1;
+    device::Address identity;
+} footswitchCache;
 unsigned activeEpoch;
 struct {
     int preset = -1;
@@ -81,6 +112,7 @@ bool presetMutationPending;
 unsigned detailsRevision;
 unsigned writeAfterRevision;
 int pendingSlot = -1;
+int reopenAfterSelection = -1;
 int pendingValue;
 uint32_t mutationDeadline;
 
@@ -91,7 +123,7 @@ uint8_t initialRetries;
 int8_t loadTarget = -1;
 uint8_t firstPreset;
 
-enum class Operation : uint8_t { None, Save, Copy, Rename, Load, Discard };
+enum class Operation : uint8_t { None, Save, Copy, Rename, Load, Discard, Assign };
 enum class Phase : uint8_t { Idle, Confirm, Writing, Verifying };
 Operation operation = Operation::None;
 Phase phase = Phase::Idle;
@@ -99,6 +131,9 @@ int8_t target = -1, source = -1;
 uint16_t activeToken, tokenCounter;
 uint32_t operationDeadline, operationWrittenAt;
 bool renameAccepted;
+int assignmentTarget = -1;
+int8_t wantedAssignments[4];
+bool assignmentPreflight;
 char pendingName[nano::PresetNameSize];
 const char* message = "";
 
@@ -124,7 +159,9 @@ uint32_t lastTunerModeAt, tunerAskedAt;
 bool touchDown;
 Point touchStart{}, touchLast{}, rawLast{};
 uint32_t downAt, lastContact, lastFrame;
-bool touchDragged, touchConsumed;
+bool touchDragged, touchConsumed, displaySleeping;
+int16_t knobLastY;
+float knobTravel;
 Page touchPage;
 int touchPreset;
 unsigned touchEpoch;
@@ -208,16 +245,34 @@ void retainChanges(bool error) {
 
 int resolvedFootswitch() {
     if (!connected || !detailsKnown) return -1;
-    const int count = details.fourPresetMode ? 4 : 2;
-    if (activeFootswitch >= 0)
-        return activeFootswitch < count && details.assignments[activeFootswitch] == preset ? activeFootswitch : -1;
-    int match = -1;
-    for (int i = 0; i < count; ++i) {
+    if (activeFootswitch >= 0 && activeFootswitch < 4 &&
+        (details.fourPresetMode || activeFootswitch % 2 == 0) &&
+        details.assignments[activeFootswitch] == preset) return activeFootswitch;
+    return -1;
+}
+
+int presetSwitchColor() {
+    if (!connected || !detailsKnown || preset < 0) return -1;
+    const int active = resolvedFootswitch();
+    if (active >= 0) return active;
+    if (footswitchCache.version == 1 && footswitchCache.preset == preset &&
+        footswitchCache.slot >= 0 && footswitchCache.slot < 4 &&
+        (details.fourPresetMode || footswitchCache.slot % 2 == 0) &&
+        device::stable(bluetooth.saved.identity) &&
+        device::sameStable(footswitchCache.identity, bluetooth.saved.identity) &&
+        details.assignments[footswitchCache.slot] == preset) return footswitchCache.slot;
+    int colorState = -1;
+    int representative = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (!details.fourPresetMode && i % 2) continue;
         if (details.assignments[i] != preset) continue;
-        if (match >= 0) return -1;
-        match = i;
+        const int candidateColor = i % 2;
+        if (colorState >= 0 && colorState != candidateColor) return -1;
+        colorState = candidateColor;
+        representative = i;
     }
-    return match;
+    if (colorState < 0) return -1;
+    return representative;
 }
 
 const char* slotName(int slot) {
@@ -284,9 +339,12 @@ void updatePreset(int index) {
     editedParameterSlots = 0;
     for (auto& parameters : parameterBaselines) parameters.count = 0;
     presetMutationPending = false;
+    reopenAfterSelection = -1;
     recentlySaved = false;
     details = {};
     lastCapture = lastCabinet = 0;
+    selectorChangedAt = 0;
+    selectorAwaiting[0] = selectorAwaiting[1] = false;
     abandonEditor();
     if (page == Page::Parameters || page == Page::Selection || page == Page::Name || page == Page::Confirm) page = Page::Performance;
     if (phase == Phase::Idle && (operation == Operation::Copy || operation == Operation::Rename)) {
@@ -311,8 +369,27 @@ void finish(Operation op, const char* result, bool confirmed = false) {
     operation = Operation::None;
     phase = Phase::Idle;
     message = result;
-    page = op == Operation::Load || confirmed ? Page::Performance : Page::Save;
+    if (op == Operation::Assign) {
+        assignmentTarget = -1;
+        assignmentPreflight = false;
+        page = Page::Footswitches;
+    } else page = op == Operation::Load || confirmed ? Page::Performance : Page::Save;
     Serial.println(result);
+}
+
+bool readParameters(int slot, bool verification);
+void openEditor(int slot);
+
+bool writeAssignment() {
+    if (!allowUser() || preset != source || !detailsKnown || modified() ||
+        assignmentTarget < 0 || (!details.fourPresetMode && assignmentTarget % 2)) return false;
+    memcpy(wantedAssignments, details.assignments, sizeof(wantedAssignments));
+    if (wantedAssignments[assignmentTarget] == target) return false;
+    wantedAssignments[assignmentTarget] = target;
+    uint8_t payload[14];
+    const auto size = command::assignments(preset, wantedAssignments, resolvedFootswitch(), payload);
+    activeToken = nextToken();
+    return size && transport::send(nano::PresetChange, payload, size, Access::User, activeToken);
 }
 
 void adoptState(const nano::Event& e) {
@@ -340,10 +417,29 @@ void adoptState(const nano::Event& e) {
             received.enabled = details.enabled;
             memcpy(received.models, details.models, sizeof(received.models));
         }
-        if (!received.capture && !received.captureName[0] && lastCapture)
-            strlcpy(received.captureName, details.captureName, sizeof(received.captureName));
-        if (!received.cabinet && !received.cabinetName[0] && lastCabinet)
-            strlcpy(received.cabinetName, details.cabinetName, sizeof(received.cabinetName));
+        const int cap = captureIndex(received), cab = received.cabinet;
+        if (detailsKnown && !expected && (cap != captureIndex(details) || cab != details.cabinet)) {
+            scheduleState(false, 220);
+            return;
+        }
+        // Current selectors are the live identity. Nested resource names can still describe
+        // the saved preset, especially immediately after a physical selector change.
+        if (selectorChangedAt && (!expected || int32_t(stateAskedAt - selectorChangedAt) < 0)) {
+            scheduleState(false, 220);
+            return;
+        }
+        if (selectorAwaiting[0] && (received.bank != selectorBank || received.capture != selectorCapture) &&
+            millis() - selectorChangedAt < 1600) { scheduleState(false, 200); return; }
+        if (selectorAwaiting[1] && received.cabinet != selectorCabinet &&
+            millis() - selectorChangedAt < 1600) { scheduleState(false, 200); return; }
+        selectorChangedAt = 0;
+        selectorAwaiting[0] = selectorAwaiting[1] = false;
+        nano::resolveResourceName(received.captureName, sizeof(received.captureName), cap ? catalogue.captures[cap-1] : "",
+                     details.captureName, detailsKnown && cap != captureIndex(details) && cap != lastCapture, cap > 0);
+        nano::resolveResourceName(received.cabinetName, sizeof(received.cabinetName), cab ? catalogue.cabinets[cab-1] : "",
+                     details.cabinetName, detailsKnown && cab != details.cabinet && cab != lastCabinet, cab > 0);
+        if (!cap && lastCapture) strlcpy(received.captureName, details.captureName, sizeof(received.captureName));
+        if (!cab && lastCabinet) strlcpy(received.cabinetName, details.cabinetName, sizeof(received.cabinetName));
         if (editPreset == preset && editSlot >= 0) {
             const bool replaced = editSlot == 2 ? received.capture != details.capture || received.bank != details.bank ||
                 (received.captureName[0] && strcmp(received.captureName, details.captureName)) :
@@ -384,12 +480,18 @@ void adoptState(const nano::Event& e) {
                 : pendingSlot == 3 ? pendingValue == details.cabinet
                 : uint32_t(pendingValue) == details.models[fxIndex(pendingSlot)];
             presetMutationPending = false;
+            const int reopen = reopenAfterSelection;
+            reopenAfterSelection = -1;
+            if (confirmed && reopen >= 0 && activeEpoch == e.presetEpoch) openEditor(reopen);
             if (!confirmed) {
                 message = "ALTERACAO NAO CONFIRMADA";
                 Serial.println(message);
             }
         }
         if (loadTarget == preset) loadTarget = -1;
+        if (editSlot >= 0 && editSlot != 2 && editPreset == preset && !valueCount &&
+            slotState(editSlot) == panel::State::On && !selectorChangedAt && !parameterToken)
+            readParameters(editSlot, false);
         if (editSlot == 2 && editPreset == preset && !changedParams && !sliderPending && !parameterToken) {
             for (unsigned i = 0; i < 6; ++i) values[i] = originals[i] = details.controls[i] / 255.0f;
         }
@@ -398,11 +500,29 @@ void adoptState(const nano::Event& e) {
                   e.presetIndex + 1, e.presetName, e.details.bank, e.details.capture, e.details.cabinet,
                   e.details.enabled, e.details.dirty, unsigned(e.bodyLength), e.hasNames);
 
+    if (operation == Operation::Assign && assignmentPreflight && expected && current) {
+        assignmentPreflight = false;
+        if (writeAssignment()) {
+            phase = Phase::Writing;
+            message = "A gravar atribuicao...";
+        } else finish(operation, "ATRIBUICAO NAO ENVIADA");
+        return;
+    }
     if (phase != Phase::Verifying || !expected || !current || detailsRevision == writeAfterRevision ||
         int32_t(stateAskedAt - operationWrittenAt) < 0) return;
     if ((operation == Operation::Save || operation == Operation::Discard) &&
         !e.details.bypassKnown && !e.details.captureName[0] && !e.details.cabinetName[0]) {
         scheduleState(false, 260);
+        return;
+    }
+    if (operation == Operation::Assign) {
+        const bool ok = e.presetIndex == source &&
+            !memcmp(details.assignments, wantedAssignments, sizeof(wantedAssignments));
+        if (!ok && e.presetIndex == source && millis() - operationWrittenAt < 3000) {
+            scheduleState(false, 600);
+            return;
+        }
+        finish(operation, ok ? "ATRIBUICAO CONFIRMADA" : "ATRIBUICAO NAO CONFIRMADA", ok);
         return;
     }
     if (operation == Operation::Load && e.presetIndex == target) finish(operation, "PRESET CARREGADO", true);
@@ -422,6 +542,7 @@ void adoptState(const nano::Event& e) {
 
 void event(const nano::Event& e) {
     if (!e.valid) {
+        if (e.type == nano::TunerMetering) pitch.valid = false;
         if (e.type == nano::StateResponse) Serial.printf("RX 2 invalido (%u bytes)\n", unsigned(e.bodyLength));
         return;
     }
@@ -431,6 +552,12 @@ void event(const nano::Event& e) {
             adoptState(e);
             break;
         case nano::PresetChange: {
+            const bool fourPresetMode = detailsKnown ? details.fourPresetMode : e.details.fourPresetMode;
+            int previousFootswitch = activeFootswitch;
+            if (previousFootswitch < 0 && footswitchCache.preset == preset &&
+                device::stable(bluetooth.saved.identity) &&
+                device::sameStable(footswitchCache.identity, bluetooth.saved.identity))
+                previousFootswitch = footswitchCache.slot;
             transport::setUserContext(e.presetEpoch);
             ++count29;
             lastPhysicalPresetAt = e.receivedAt;
@@ -439,10 +566,39 @@ void event(const nano::Event& e) {
             updatePreset(e.presetIndex);
             detailsKnown = false;
             presetMutationPending = false;
+            reopenAfterSelection = -1;
             abandonEditor();
             if (page == Page::Selection || page == Page::Parameters) page = Page::Performance;
             activeEpoch = e.presetEpoch;
             activeFootswitch = e.footswitch;
+            if (!e.footswitchKnown) {
+                int candidate = -1;
+                unsigned matches = 0;
+                int sameSwitchCandidate = -1;
+                unsigned sameSwitchMatches = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (!fourPresetMode && i % 2) continue;
+                    if (e.details.assignments[i] == e.presetIndex) {
+                        candidate = i;
+                        ++matches;
+                        if (previousFootswitch >= 0 && i / 2 == previousFootswitch / 2) {
+                            sameSwitchCandidate = i;
+                            ++sameSwitchMatches;
+                        }
+                    }
+                }
+                if (matches == 1) activeFootswitch = candidate;
+                else if (sameSwitchMatches == 1) activeFootswitch = sameSwitchCandidate;
+                else if (e.details.assignments[0] == e.presetIndex) activeFootswitch = 0;
+            }
+            if (prefsReady && activeFootswitch >= 0 && activeFootswitch < 4 &&
+                device::stable(bluetooth.saved.identity)) {
+                footswitchCache.version = 1;
+                footswitchCache.slot = activeFootswitch;
+                footswitchCache.preset = e.presetIndex;
+                footswitchCache.identity = bluetooth.saved.identity;
+                prefs.putBytes("fs-cache", &footswitchCache, sizeof(footswitchCache));
+            }
             modeKnown = true;
             tunerMode = false;
             pitch.valid = false;
@@ -450,38 +606,42 @@ void event(const nano::Event& e) {
             const uint8_t ack[] = {0x20, 1};
             transport::send(nano::PresetAck, ack, sizeof(ack), Access::Protocol);
             scheduleState(false, 280);
-            if (phase == Phase::Confirm || (phase != Phase::Idle && operation != Operation::Load &&
+            if ((phase == Phase::Confirm && !(operation == Operation::Assign && !moved && assignmentPreflight)) ||
+                (phase != Phase::Idle && operation != Operation::Load &&
                 (source != preset && !(operation == Operation::Copy && preset == target)))) {
                 finish(operation, "PRESET MUDOU - CONFIRMACAO CANCELADA");
                 page = Page::Performance;
             }
 
-            Serial.printf("RX 29 preset=%02d nome=\"%s\"\n", preset + 1, names[preset]);
+            Serial.printf("RX 29 preset=%02d active=%d raw=%d assignments=%d,%d,%d,%d\n",
+                          preset + 1, activeFootswitch, e.footswitch, e.details.assignments[0]+1, e.details.assignments[1]+1,
+                          e.details.assignments[2]+1, e.details.assignments[3]+1);
             break;
         }
         case nano::PresetAck:
-            if ((operation == Operation::Load || operation == Operation::Discard) && phase != Phase::Idle && !e.ok) {
+            if ((operation == Operation::Load || operation == Operation::Discard || operation == Operation::Assign) && phase != Phase::Idle && !e.ok) {
                 loadTarget = -1;
                 finish(operation, "PRESET RECUSADO");
             }
             break;
         case nano::TunerMode: {
             ++count127;
-            const bool wasTuner = tunerMode;
             modeKnown = true;
             lastTunerModeAt = e.receivedAt;
             tunerMode = e.mode == 1;
             pitch.valid = false;
             if (e.hz >= 400 && e.hz <= 480) referenceHz = e.hz;
             muted = e.muted >= 0 ? e.muted : tunerMode ? 0 : muted;
-            if (!tunerMode && wasTuner) page = Page::Performance;
             Serial.printf("RX 127 modo=%d mute=%d ref=%.1f\n", e.mode, muted, referenceHz);
             break;
         }
         case nano::TunerMetering:
             ++count128;
+            if (pitch.receivedAt && e.receivedAt != pitch.receivedAt)
+                tunerPeriod = e.receivedAt - pitch.receivedAt;
             pitch = e;
-            pitch.valid = e.note[0] != 0;
+            // NanOS can omit exactly zero and its validity flag is inconsistent.
+            pitch.valid = tuner::usable(e.note, e.cents);
             if (!modeKnown && pitch.valid) tunerMode = true;
             if (trace || count128 <= 4 || count128 % 50 == 0) {
                 Serial.printf("RX 128 #%u nota=%s cents=%+.2f centrado=%u\n",
@@ -535,7 +695,21 @@ void event(const nano::Event& e) {
                 else if (phase == Phase::Verifying) scheduleState(true, 400);
             }
             break;
-        case nano::Value: case nano::Selector: case nano::Bypass: case nano::FxType:
+        case nano::Selector:
+            if (detailsKnown && e.presetEpoch == activeEpoch) {
+                if (!selectorAwaiting[0]) { selectorBank = details.bank; selectorCapture = details.capture; }
+                if (!selectorAwaiting[1]) selectorCabinet = details.cabinet;
+                const int v = e.selectorValue;
+                if (e.selector == 0 && v >= 1 && v <= 5) { selectorBank = v; selectorAwaiting[0] = true; }
+                if (e.selector == 1 && v <= 5) { selectorCapture = v; selectorAwaiting[0] = true; }
+                if (e.selector == 3 && v <= 5) { selectorCabinet = v; selectorAwaiting[1] = true; }
+                if (e.selector == 4 && v < 25) { selectorBank = v / 5 + 1; selectorCapture = v % 5 + 1; selectorAwaiting[0] = true; }
+                if (selectorAwaiting[0] || selectorAwaiting[1]) selectorChangedAt = e.receivedAt;
+                if (editSlot == 2 || editSlot == 3) sliderPending = 0;
+                scheduleState(false, 230);
+            }
+            break;
+        case nano::Value: case nano::Bypass: case nano::FxType:
         case nano::FxValue: case nano::CabSetting:
             if (!presetMutationPending && !parameterToken && !sliderPending &&
                 (!localEditsSeen || e.receivedAt - localEditAt > 1500)) {
@@ -558,6 +732,7 @@ void updateLink() {
     activeEpoch = 0;
     activeFootswitch = -1;
     baselineKnown = presetMutationPending = recentlySaved = false;
+    reopenAfterSelection = -1;
     onlyReversibleEdits = localEditsSeen = locallyRestored = false;
     editedParameterSlots = 0;
     for (auto& parameters : parameterBaselines) parameters.count = 0;
@@ -571,6 +746,8 @@ void updateLink() {
     muted = -1;
     referenceHz = 0;
     lastCapture = lastCabinet = initialRetries = 0;
+    selectorChangedAt = 0;
+    selectorAwaiting[0] = selectorAwaiting[1] = false;
     count29 = 0;
     stateDue = stateDeadline = stateAskedAt = lastPhysicalPresetAt = 0;
     stateFull = false;
@@ -582,6 +759,8 @@ void updateLink() {
     if (phase != Phase::Idle) finish(operation, "LIGACAO INTERROMPIDA");
     operation = Operation::None;
     selectionSlot = -1;
+    assignmentTarget = -1;
+    assignmentPreflight = false;
     if (now) scheduleState(true, 300);
     else if (page != Page::Settings && page != Page::Calibrate &&
              page != Page::Bluetooth && page != Page::Alias) page = Page::Performance;
@@ -634,10 +813,11 @@ void processResults() {
     }
     if (presetMutationPending && int32_t(millis() - mutationDeadline) >= 0) {
         presetMutationPending = false;
+        reopenAfterSelection = -1;
         message = "ALTERACAO NAO CONFIRMADA";
     }
     if (parameterRequestSlot >= 0 && int32_t(millis() - parameterDeadline) >= 0) parameterRequestSlot = -1;
-    if ((phase == Phase::Writing || phase == Phase::Verifying) && int32_t(millis() - operationDeadline) >= 0) {
+    if ((phase == Phase::Writing || phase == Phase::Verifying || assignmentPreflight) && int32_t(millis() - operationDeadline) >= 0) {
         loadTarget = -1;
         finish(operation, "OPERACAO NAO CONFIRMADA");
     }
@@ -671,7 +851,7 @@ void requestLoad(int index, bool confirmed = false, bool discard = false) {
     memcpy(assignments, details.assignments, sizeof(assignments));
     const auto slot = discard ? resolvedFootswitch() : -1;
     for (int i = 0; i < 4; ++i)
-        if ((slot >= 0 && i != slot) || (i >= 2 && !details.fourPresetMode)) assignments[i] = -1;
+        if ((slot >= 0 && i != slot) || (i % 2 && !details.fourPresetMode)) assignments[i] = -1;
     const size_t size = command::preset(index, assignments, payload);
     activeToken = nextToken();
     if (!transport::send(nano::PresetChange, payload, size, Access::User, activeToken)) return;
@@ -723,6 +903,14 @@ bool changeSlot(int slot, int value, uint32_t command, const uint8_t* payload, s
     sliderAt = localEditAt = millis();
     locallyRestored = false;
     localEditsSeen = true;
+    if (command == nano::Selector) {
+        if (slot == 2) {
+            selectorBank = value ? (value - 1) / 5 + 1 : details.bank;
+            selectorCapture = value ? (value - 1) % 5 + 1 : 0;
+        } else selectorCabinet = value;
+        selectorAwaiting[slot - 2] = true;
+        selectorChangedAt = sliderAt;
+    }
     if (command == nano::FxType || (command == nano::Selector && value &&
         value != (slot == 2 ? lastCapture : lastCabinet))) onlyReversibleEdits = false;
     scheduleState(false, 420);
@@ -743,6 +931,7 @@ void chooseModel(unsigned row) {
         const auto size = command::effect(fx, model, payload);
         if (!changeSlot(slot, model, nano::FxType, payload, size)) return;
     }
+    reopenAfterSelection = editSlot == slot || slot == 2 || slot == 3 ? slot : -1;
     abandonEditor();
     page = editorReturn;
 }
@@ -818,17 +1007,26 @@ unsigned editorCount() {
     return model ? min(unsigned(model->param_count), unsigned(valueCount)) : valueCount;
 }
 
-void setSlider(unsigned row, int x) {
-    if (!allowUser() || reverting || editPreset != preset || row >= 3 || phase != Phase::Idle || presetMutationPending) return;
+void setParameter(unsigned row, float position) {
+    if (!allowUser() || reverting || editPreset != preset || row >= 6 || phase != Phase::Idle ||
+        presetMutationPending || (editSlot == 2 && selectorAwaiting[0]) || (editSlot == 3 && selectorAwaiting[1])) return;
     const unsigned i = firstParam + row;
     if (i >= editorCount()) return;
-    float value = constrain((x - 15) / 289.0f, 0.0f, 1.0f);
+    float value = constrain(position, 0.0f, 1.0f);
     const auto* model = modelFor(editSlot);
-    if (model && model->params[i].kind == NANO_PARAM_ENUM && model->params[i].option_count > 1) {
-        const auto steps = model->params[i].option_count - 1;
-        value = roundf(value * steps) / steps;
-    }
-    if (fabsf(value - values[i]) < 0.003f) return;
+    if (model) {
+        const auto& spec = model->params[i];
+        if (spec.kind == NANO_PARAM_ENUM && spec.option_count > 1) {
+            const auto steps = spec.option_count - 1;
+            value = roundf(value * steps) / steps;
+        } else if (spec.step > 0 && spec.max > spec.min) {
+            const float skew = spec.skew > 0 ? spec.skew : 1;
+            const float range = spec.max - spec.min;
+            const float physical = powf(value, 1.0f/skew) * range;
+            value = powf(constrain(roundf(physical/spec.step)*spec.step/range,0.0f,1.0f),skew);
+        }
+    } else if (editSlot == 2) value = roundf(value * 255) / 255;
+    if (fabsf(value - values[i]) < 0.00005f) return;
     values[i] = value;
     sliderPending |= 1u << i;
     if (fabsf(values[i] - originals[i]) < 0.003f) changedParams &= ~(1u << i);
@@ -858,7 +1056,8 @@ void confirmSave(Operation op, int index) {
     target = index;
     operation = op;
     phase = Phase::Confirm;
-    message = op == Operation::Discard ? "Restaurar a versao gravada?" :
+    message = op == Operation::Assign ? "Gravar apenas a atribuicao no Nano?" :
+              op == Operation::Discard ? "Restaurar a versao gravada?" :
               op == Operation::Rename ? "Confirmar mudanca de nome?" : "Confirmar gravacao deste preset?";
     page = Page::Confirm;
 }
@@ -875,6 +1074,14 @@ bool validName(int index) {
 void commit() {
     if (!allowUser() || source != preset || phase != Phase::Confirm || stateDeadline ||
         sliderPending || parameterToken || presetMutationPending) return;
+    if (operation == Operation::Assign) {
+        if (assignmentPreflight) return;
+        if (modified()) return finish(operation, "GRAVA OU DESCARTA AS ALTERACOES PRIMEIRO");
+        assignmentPreflight = true;
+        operationDeadline = millis() + 16000;
+        message = "A verificar estado e atribuicoes...";
+        return scheduleState(false, 1);
+    }
     if (operation == Operation::Discard) return requestLoad(source, true, true);
     if (operation == Operation::Load) return requestLoad(target, true);
     if (!namesKnown || !validName(target) || !detailsKnown) return;
@@ -942,10 +1149,30 @@ void calibrationTap(Point p) {
     }
 }
 
+bool isTunerPage(Page candidate) {
+    return candidate == Page::Tuner || candidate == Page::TunerStrobe || candidate == Page::TunerDigital;
+}
+
 Page activePage() {
-    if (tunerMode && page != Page::Calibrate && page != Page::Settings &&
-        page != Page::Bluetooth && page != Page::Alias) return Page::Tuner;
+    if (tunerMode && page != Page::Calibrate && page != Page::Settings && page != Page::TunerSettings &&
+        page != Page::DisplaySettings && page != Page::SystemSettings && page != Page::PowerSettings && page != Page::PerformanceSettings && page != Page::Bluetooth && page != Page::Alias)
+        return tunerPrefs.mode == 1 ? Page::TunerStrobe : tunerPrefs.mode == 2 ? Page::TunerDigital : Page::Tuner;
     return page;
+}
+
+void tunerOption(unsigned arg, uint32_t held) {
+    if (arg < 3) tunerPrefs.mode = arg;
+    else if (arg < 7) tunerPrefs.flags ^= 1u << (arg - 3);
+    else if (arg == 7) tunerPrefs.smoothing = (tunerPrefs.smoothing + 1) % 6;
+    else if (arg == 8) tunerPrefs.speed = tunerPrefs.speed % 10 + 1;
+    else if (arg == 9) tunerPrefs.tolerance = tunerPrefs.tolerance >= 50 ? 5 : tunerPrefs.tolerance + 5;
+    else if (arg == 10) tunerPrefs.timeout = tunerPrefs.timeout >= 1500 ? 250 : tunerPrefs.timeout + 250;
+    else if (arg <= 13) tunerPrefs.colors[arg - 11] = (tunerPrefs.colors[arg - 11] + 1) % 4;
+    else if (arg == 14 && tunerMode && muted >= 0) return tunerCommand(true, referenceHz, muted == 0);
+    else if (arg == 15 && tunerMode && muted >= 0)
+        return tunerCommand(true, constrain(int(lroundf(referenceHz)) + (held >= 500 ? -1 : 1), 400, 480), muted != 0);
+    else if (arg > 13) return;
+    if (prefsReady) prefs.putBytes("tuner-ui", &tunerPrefs, sizeof(tunerPrefs));
 }
 
 int footerHit(Point p) {
@@ -1025,6 +1252,13 @@ void navigate(unsigned destination) {
             page = Page::Save;
             break;
         case 6: page = Page::Menu; break;
+        case 8: page = Page::Footswitches; break;
+        case 9: page = Page::TunerSettings; break;
+        case 10: page = Page::DisplaySettings; break;
+        case 11: page = Page::SystemSettings; break;
+        case 13: page = Page::PerformanceSettings; break;
+        case 14: page = Page::PowerSettings; break;
+        case 12: beginCalibration(); break;
     }
 }
 
@@ -1058,6 +1292,57 @@ void click(Point p, uint32_t held, bool prolonged = false) {
     const Page current = activePage();
     const auto hit = prolonged ? panel::ui::longHit(current, p) : panel::ui::hit(current, p);
     using panel::ui::Action;
+    if ((current == Page::PowerSettings || current == Page::SystemSettings) && hit.action == Action::SettingsPower) {
+        displaySleeping = true;
+        panel::brightness(0);
+        return;
+    }
+    if ((current == Page::Performance || current == Page::PerformanceSettings || current == Page::SystemSettings) &&
+        hit.action == Action::SettingsLock) {
+        // Unlocking is deliberately a hold action. The layout now dispatches
+        // it at the shared hold threshold, while old layouts retain 800 ms.
+        if (!stageLock || prolonged || held >= 800) {
+            stageLock = !stageLock;
+            transport::setStageLock(stageLock);
+            if (stageLock) sliderPending = 0;
+        }
+        return;
+    }
+    if (current == Page::Parameters) {
+        if (hit.action == Action::EffectEditorToggle && editSlot >= 0) return toggleSlot(editSlot);
+        if (hit.action == Action::ParameterStep) {
+            const auto* model = modelFor(editSlot);
+            const unsigned i = firstParam + hit.arg;
+            if (!model || i >= editorCount()) return;
+            const unsigned count = model->params[i].option_count;
+            if (count < 2) return;
+            const int step = lroundf(values[i] * (count - 1));
+            const int direction = p.x < hit.rect.x + hit.rect.w / 2 ? -1 : 1;
+            const int chosen = count == 2 ? 1 - step : (step + direction + count) % count;
+            return setParameter(hit.arg, float(chosen)/(count - 1));
+        }
+    }
+    if (hit.action == Action::TunerOption && current == Page::TunerSettings) return tunerOption(hit.arg, held);
+    if (isTunerPage(current)) {
+        if (hit.action == Action::ScreenNavigate) return navigate(hit.arg);
+        if (hit.action == Action::TunerClose) return tunerCommand(false, 0, false);
+        if (hit.action == Action::TunerMute) return tunerOption(14, held);
+        if (hit.action == Action::TunerReference) return tunerOption(15, held);
+        return;
+    }
+    if (hit.action == Action::FootswitchChoose && current == Page::Footswitches) {
+        if (!allowUser() || !detailsKnown || !namesKnown || phase != Phase::Idle || (!details.fourPresetMode && hit.arg % 2)) return;
+        assignmentTarget = hit.arg;
+        openBrowser();
+        firstPreset = constrain(int(details.assignments[hit.arg]) - 2, 0, 59);
+        return;
+    }
+    if (hit.action == Action::ScreenNavigate && (current == Page::Footswitches || current == Page::Settings ||
+        current == Page::DisplaySettings || current == Page::SystemSettings || current == Page::TunerSettings ||
+        current == Page::PowerSettings || current == Page::PerformanceSettings)) {
+        navigate(hit.arg);
+        return;
+    }
     if (current == Page::Performance || current == Page::Menu) {
         switch (hit.action) {
             case Action::ScreenNavigate: navigate(hit.arg); break;
@@ -1090,6 +1375,8 @@ void click(Point p, uint32_t held, bool prolonged = false) {
     }
     switch (current) {
         case Page::Performance: case Page::Menu: case Page::Selection: case Page::Save:
+        case Page::TunerStrobe: case Page::TunerDigital: case Page::Footswitches:
+        case Page::TunerSettings:
             break;
         case Page::Tuner:
             if (key == 0) tunerCommand(false, 0, false);
@@ -1100,13 +1387,16 @@ void click(Point p, uint32_t held, bool prolonged = false) {
             if (key == 2 && muted >= 0) tunerCommand(true, referenceHz, muted == 0);
             break;
         case Page::Browser:
-            if (key == 0) page = browserReturn;
+            if (key == 0) { page = browserReturn; assignmentTarget = -1; }
             if (key == 1) firstPreset = max(0, firstPreset - 5);
             if (key == 2) firstPreset = min(59, firstPreset + 5);
             for (int row = 0; row < 5; ++row) {
                 if (!panel::listRow(row).contains(p)) continue;
                 const int index = firstPreset + row;
-                if (operation == Operation::Copy && browserReturn == Page::Save) {
+                if (assignmentTarget >= 0 && browserReturn == Page::Footswitches) {
+                    if (names[index][0] && index != details.assignments[assignmentTarget])
+                        confirmSave(Operation::Assign, index);
+                } else if (operation == Operation::Copy && browserReturn == Page::Save) {
                     if (index != preset && allowUser()) {
                         target = index;
                         pendingName[0] = 0;
@@ -1139,7 +1429,7 @@ void click(Point p, uint32_t held, bool prolonged = false) {
                 sliderPending = changedParams;
                 reverting = true;
             }
-            if (key == 2 && editorCount() > 3) firstParam = firstParam + 3 < editorCount() ? firstParam + 3 : 0;
+            if (key == 2 && editorCount() > 6) firstParam = firstParam + 6 < editorCount() ? firstParam + 6 : 0;
             if (key == 3 && allowUser() && !sliderPending && !parameterToken) {
                 const int toVerify = verificationSlot;
                 abandonEditor();
@@ -1166,14 +1456,17 @@ void click(Point p, uint32_t held, bool prolonged = false) {
         }
         case Page::Confirm:
             if (key == 0 && phase == Phase::Confirm) {
-                page = operation == Operation::Load ? Page::Performance : Page::Save;
+                page = operation == Operation::Assign ? Page::Browser :
+                       operation == Operation::Load ? Page::Performance : Page::Save;
+                assignmentPreflight = false;
                 operation = Operation::None;
                 phase = Phase::Idle;
                 message = "";
             }
             if (key == 3) commit();
             break;
-        case Page::Settings:
+        case Page::Settings: case Page::DisplaySettings: case Page::SystemSettings:
+        case Page::PowerSettings: case Page::PerformanceSettings:
             if (key == 0) { page = Page::Performance; message = ""; }
             if (Rect{10, 67, 146, 34}.contains(p)) {
                 selectedDevice = {};
@@ -1229,12 +1522,30 @@ void pollTouch() {
             touchEpoch = activeEpoch;
             downAt = now;
             touchDragged = touchConsumed = false;
+            knobLastY = p.y;
+            const auto control = panel::ui::hit(touchPage, p);
+            knobTravel = control.action == Action::ParameterAdjust && firstParam + control.arg < editorCount()
+                ? values[firstParam + control.arg] : 0;
+            if (displaySleeping) {
+                displaySleeping = false;
+                panel::brightness(brightness);
+                touchConsumed = true;
+            }
         }
         if (abs(touchStart.y - p.y) >= 14 || abs(touchStart.x - p.x) >= 14) touchDragged = true;
         if (!calibrated || touchConsumed || now - downAt < 30 ||
             touchPage != activePage() || touchPreset != preset || touchEpoch != activeEpoch) return;
         const auto hit = panel::ui::hit(touchPage, touchStart);
-        if (hit.action == Action::ParameterAdjust) return setSlider(hit.arg, sliderX(p, hit.rect, 15, 289));
+        if (hit.action == Action::ParameterAdjust) {
+            const int movement = knobLastY - p.y;
+            if (abs(movement) >= 2) {
+                const float speed = abs(p.x - touchStart.x) > 18 ? 0.0015f : 0.008f;
+                knobTravel = constrain(knobTravel + movement * speed, 0.0f, 1.0f);
+                knobLastY = p.y;
+                setParameter(hit.arg, knobTravel);
+            }
+            return;
+        }
         if (hit.action == Action::SettingsBrightness) return setBrightness(sliderX(p, hit.rect, 72, 231));
         if (!touchDragged && now - downAt >= panel::ui::HoldMs &&
             panel::ui::longHit(touchPage, touchStart).action != Action::None) {
@@ -1314,9 +1625,24 @@ void draw() {
     v.modified = modified();
     v.now = millis();
     v.footswitch = resolvedFootswitch();
+    v.presetSwitchColor = presetSwitchColor();
+    memcpy(v.assignments, details.assignments, sizeof(v.assignments));
+    v.assignmentsKnown = detailsKnown;
+    v.fourPresetMode = details.fourPresetMode;
+    v.assignmentTarget = assignmentTarget;
     v.saveOptions = renameOptions;
-    v.capture = details.captureName;
-    v.ir = details.cabinetName;
+    for (int i = 0; i < 2; ++i) {
+        const int slot = i + 2;
+        const int index = i ? details.cabinet : captureIndex(details);
+        const auto* name = i ? details.cabinetName : details.captureName;
+        const bool loading = selectorAwaiting[i] || (presetMutationPending && pendingSlot == slot);
+        auto& label = resourceLabels[i];
+        if (loading) strlcpy(label, "A sincronizar...", sizeof(label));
+        else if (!*name && index) snprintf(label, sizeof(label), "%s %02d", i ? "IR" : "CAP", index);
+        else if (!*name) label[0] = 0;
+        if (i) v.ir = !loading && *name ? name : label;
+        else v.capture = !loading && *name ? name : label;
+    }
     if (operation == Operation::Save || operation == Operation::Copy) {
         if (phase == Phase::Writing || phase == Phase::Verifying) v.save = panel::SaveState::Writing;
     }
@@ -1336,10 +1662,22 @@ void draw() {
         if (i != 2 && i != 3)
             v.slots[i].art = v.slots[i].state == panel::State::Empty ? "empty" : modelArt(modelFor(i));
     }
-    v.tunerValid = connected && pitch.valid && millis() - pitch.receivedAt < TunerExpiryMs;
+    v.tunerValid = tunerMode && connected && pitch.valid && v.now - pitch.receivedAt < tunerPrefs.timeout;
     v.note = pitch.note;
     v.cents = pitch.cents;
-    v.centered = pitch.centered || (v.tunerValid && fabsf(pitch.cents) <= 2.0f);
+    v.tunerTolerance = tunerPrefs.tolerance / 10.0f;
+    v.centered = v.tunerValid && (pitch.centeredKnown ? pitch.centered : fabsf(pitch.cents) <= v.tunerTolerance);
+    tunerDisplay.tick(v.now, v.note, v.cents, v.tunerValid, v.centered, tunerPrefs.smoothing, tunerPrefs.speed * panel::ui::StrobeRate / 100.0f);
+    v.visualCents = tunerDisplay.needle;
+    v.strobePhase = tunerDisplay.phase;
+    v.tunerDisplay = tunerPrefs.mode;
+    v.tunerFlags = tunerPrefs.flags;
+    v.tunerSmoothing = tunerPrefs.smoothing;
+    v.tunerSpeed = tunerPrefs.speed;
+    v.tunerTimeout = tunerPrefs.timeout;
+    v.tunerNormal = tunerPrefs.colors[0] ? tunerColors[0][tunerPrefs.colors[0]] : 0;
+    v.tunerGreen = tunerPrefs.colors[1] ? tunerColors[1][tunerPrefs.colors[1]] : 0;
+    v.tunerRed = tunerPrefs.colors[2] ? tunerColors[2][tunerPrefs.colors[2]] : 0;
     v.hz = referenceHz;
     v.muted = muted;
     v.names = names;
@@ -1348,7 +1686,7 @@ void draw() {
     v.firstParam = firstParam;
     v.paramCount = editorCount();
     v.message = message;
-    v.confirmTitle = operation == Operation::Load ? "CONFIRMAR MUDANCA" :
+    v.confirmTitle = operation == Operation::Assign ? "CONFIRMAR ATRIBUICAO" : operation == Operation::Load ? "CONFIRMAR MUDANCA" :
                      operation == Operation::Rename ? "CONFIRMAR RENAME" :
                      operation == Operation::Discard ? "CONFIRMAR RESTAURO" : "CONFIRMAR GRAVACAO";
     v.pendingName = v.page == Page::Alias ? aliasDraft : pendingName;
@@ -1357,18 +1695,24 @@ void draw() {
     v.firstDevice = firstDevice;
     v.brightness = brightness;
     v.calibrationStep = calibrationStep;
-    char numeric[3][28] = {};
+    char numeric[6][28] = {};
     char heading[96];
     if (v.page == Page::Parameters && editSlot >= 0) {
-        v.heading = slotName(editSlot);
+        v.editSlot = editSlot;
+        v.heading = editSlot == 2 ? v.capture : editSlot == 3 ? v.ir : slotName(editSlot);
         const auto* model = modelFor(editSlot);
-        for (unsigned row = 0; row < 3 && firstParam + row < v.paramCount; ++row) {
+        for (unsigned row = 0; row < 6 && firstParam + row < v.paramCount; ++row) {
             const unsigned i = firstParam + row;
             parameterLabel(i, numeric[row]);
             v.params[row].label = model ? model->params[i].name : editSlot == 2 ? captureLabels[i] : cabinetLabels[i];
             v.params[row].number = numeric[row];
             v.params[row].position = values[i];
+            if (model && model->params[i].kind == NANO_PARAM_ENUM)
+                v.parameterKinds[row] = model->params[i].option_count == 2 ? 2 : 1;
         }
+    } else if (v.page == Page::SystemSettings) {
+        snprintf(heading, sizeof(heading), "NeoCortex v%s · HEAP %u KiB · ESP32", Version, ESP.getFreeHeap()/1024);
+        v.message = heading;
     } else if (v.page == Page::Selection && selectionSlot >= 0) {
         v.heading = selectionSlot == 2 ? "NEURAL CAPTURE" : selectionSlot == 3 ? "CABINET / IR" : "MODELO FX";
         bool available = false;
@@ -1383,7 +1727,16 @@ void draw() {
     v.touching = calibrated && touchDown && !touchConsumed && touchPage == v.page;
     v.touchStart = touchStart;
     v.touchNow = touchLast;
+    const uint32_t start = micros();
     panel::render(v);
+    if (isTunerPage(v.page)) {
+        ++tunerFrames;
+        tunerPaintMax = max(tunerPaintMax, uint32_t(micros() - start));
+        if (v.tunerValid && tunerFrameAt != pitch.receivedAt) {
+            tunerFrameAt = pitch.receivedAt;
+            tunerLatencyMax = max(tunerLatencyMax, uint32_t(millis() - pitch.receivedAt));
+        }
+    }
 }
 
 void bluetoothSerial(const char* line) {
@@ -1436,6 +1789,13 @@ void serialCommand(const char* line) {
             Version, connected, linkGeneration, preset + 1, preset >= 0 ? names[preset] : "", details.bank,
             details.enabled, transport::received(), stageLock, count2, count29, count127, count128, nameCount, unsigned(activePage()),
             ESP.getFreeHeap(), ESP.getMinFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    } else if (!strcmp(line, "tuner stats")) {
+        Serial.printf("TUNER frames=%u paintMaxUs=%u notifyDeltaMs=%u dispatchMaxMs=%u mode=%d valid=%d\n",
+            tunerFrames, tunerPaintMax, tunerPeriod, tunerLatencyMax, tunerMode, tunerMode && pitch.valid);
+    } else if (!strcmp(line, "footswitches")) {
+        Serial.printf("FOOTSWITCH mode=%u loaded=%02d active=%d slots=%d,%d,%d,%d\n",
+                      detailsKnown ? details.fourPresetMode ? 4 : 2 : 0, preset + 1, resolvedFootswitch(),
+                      details.assignments[0]+1, details.assignments[1]+1, details.assignments[2]+1, details.assignments[3]+1);
     } else if (!strcmp(line, "pedalboard")) {
         Serial.printf("PEDALBOARD preset=%02d footswitch=%d dirty=%u capture=\"%s\" ir=\"%s\"\n",
                       preset + 1, resolvedFootswitch(), modified(), details.captureName, details.cabinetName);
@@ -1484,6 +1844,17 @@ void setup() {
     prefsReady = prefs.begin("neocortex", false);
     if (prefsReady) {
         brightness = constrain(prefs.getUChar("bright", 85), 10, 100);
+        if (prefs.getBytesLength("fs-cache") == sizeof(footswitchCache))
+            prefs.getBytes("fs-cache", &footswitchCache, sizeof(footswitchCache));
+        if (footswitchCache.version != 1 || footswitchCache.slot < 0 || footswitchCache.slot >= 4 ||
+            footswitchCache.preset < 0 || footswitchCache.preset >= nano::PresetCount ||
+            !device::stable(footswitchCache.identity)) footswitchCache = {};
+        TunerPrefs stored;
+        if (prefs.getBytesLength("tuner-ui") == sizeof(stored) &&
+            prefs.getBytes("tuner-ui", &stored, sizeof(stored)) == sizeof(stored) && stored.version == 1 &&
+            stored.mode < 3 && stored.flags <= 15 && stored.smoothing <= 5 && stored.speed >= 1 && stored.speed <= 10 &&
+            stored.tolerance >= 5 && stored.tolerance <= 50 && stored.timeout >= 250 && stored.timeout <= 1500 &&
+            stored.colors[0] < 4 && stored.colors[1] < 4 && stored.colors[2] < 4) tunerPrefs = stored;
         if (prefs.isKey("touch") && prefs.getBytesLength("touch") == sizeof(calibration)) {
             calibrated = prefs.getBytes("touch", &calibration, sizeof(calibration)) == sizeof(calibration) &&
                          abs(calibration.xRight - calibration.xLeft) > 1600 &&
@@ -1494,15 +1865,40 @@ void setup() {
     touch::begin();
     if (!calibrated) Serial.println("TOUCH manter premido 1 segundo para iniciar calibracao");
     transport::begin();
+    transport::deviceView(bluetooth);
+    pairingOnboarding = !device::stable(bluetooth.saved.identity);
+    if (pairingOnboarding) {
+        page = Page::Bluetooth;
+        selectedDevice = {};
+        transport::manage(DeviceAction::Scan);
+        pairingScanAt = millis() + 7000;
+    }
     Serial.println("STAGE LOCK ativo no arranque");
 }
 
 void loop() {
     updateLink();
     transport::deviceView(bluetooth);
+    if (pairingOnboarding) {
+        if (connected && device::stable(bluetooth.saved.identity)) {
+            pairingOnboarding = false;
+            page = Page::Performance;
+            message = "Nano Cortex emparelhado";
+        } else if (page == Page::Bluetooth && !device::stable(bluetooth.saved.identity) &&
+                   !bluetooth.saved.released && selectedDevice.type == 0xff && !bluetooth.scanning &&
+                   int32_t(millis() - pairingScanAt) >= 0) {
+            transport::manage(DeviceAction::Scan);
+            pairingScanAt = millis() + 7000;
+        }
+    }
     if (connected) {
         if (transport::overflow()) {
             pitch.valid = false;
+            if (modified()) retainChanges(false);
+            if (phase != Phase::Idle) finish(operation, "SINCRONIZACAO INTERROMPIDA");
+            updatePreset(-1);
+            activeEpoch = stateDeadline = lastPhysicalPresetAt = 0;
+            transport::setUserContext(0);
             scheduleState(true);
         }
         processResults();
@@ -1518,5 +1914,5 @@ void loop() {
         draw();
         lastFrame = millis();
     }
-    delay(5);
+    vTaskDelay(1);
 }

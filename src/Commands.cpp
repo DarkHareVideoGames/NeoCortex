@@ -33,6 +33,20 @@ size_t preset(uint8_t index, const int8_t (&assignments)[4], uint8_t* out) {
     return n;
 }
 
+size_t assignments(uint8_t current, const int8_t (&slots)[4], int active, uint8_t* out) {
+    if (current >= 64) return 0;
+    for (auto slot : slots) if (slot < 0 || slot >= 64) return 0;
+    out[0] = 0x18; out[1] = 0;
+    out[2] = 0x20; out[3] = current;
+    for (unsigned i = 0; i < 4; ++i) {
+        out[4 + i * 2] = (5 + i) << 3;
+        out[5 + i * 2] = slots[i];
+    }
+    out[12] = 0x48;
+    out[13] = active >= 0 && active < 4 && slots[active] == current ? active : 4;
+    return 14;
+}
+
 size_t name(uint8_t index, const char* value, bool rename, uint8_t* out) {
     const size_t length = strlen(value);
     if (length < 4 || length > 64 || index >= 64) return 0;

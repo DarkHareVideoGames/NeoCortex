@@ -44,6 +44,8 @@ struct Element {
     uint8_t pulseMin, pulseMax;
     uint16_t yellowColor, purpleColor, successColor, errorColor;
     bool maskTint, dim, footswitch;
+    uint8_t stroke, segments, gap, scale;
+    bool triangles;
 };
 
 struct Layout {

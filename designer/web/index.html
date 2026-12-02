@@ -69,11 +69,19 @@
         <div class="sim-controls">
           <label>Preset <input id="sim-preset" type="number" min="1" max="64" value="8"></label>
           <label>Nota <select id="sim-note"></select></label>
+          <label><input id="sim-tuner-open" type="checkbox"> Tuner automático</label>
+          <label>Strobe base (%) <input id="strobe-rate" type="number" min="25" max="200" value="100"></label>
+          <label>Modo <select id="sim-tuner-mode"><option value="0">Needle</option><option value="1">Strobe</option><option value="2">Digital</option></select></label>
+          <label><input id="sim-centered" type="checkbox"> Centrado recebido</label>
+          <label><input id="sim-mute" type="checkbox"> Mute</label>
+          <label>Referência <input id="sim-frequency" type="number" min="400" max="480" value="440"></label>
           <label class="sim-cents">Cents <input id="sim-cents" type="range" min="-50" max="50" value="0"><output id="cents">0</output></label>
           <label><input id="sim-signal" type="checkbox" checked> Sinal</label>
           <label><input id="sim-ble" type="checkbox" checked> Bluetooth</label>
+          <label><input id="sim-paired" type="checkbox" checked> Nano associado</label>
+          <label><input id="sim-scanning" type="checkbox"> À procura</label>
           <label><input id="sim-dirty" type="checkbox"> Alterações</label>
-          <label>Footswitch <select id="sim-footswitch"><option value="-1">—</option><option value="0">I · amarelo</option><option value="1">I · roxo</option><option value="2">II · amarelo</option><option value="3">II · roxo</option></select></label>
+          <label>Footswitch <select id="sim-footswitch"><option value="-1">—</option><option value="0">I-A · amarelo</option><option value="1">I-B · roxo</option><option value="2">II-A · amarelo</option><option value="3">II-B · roxo</option></select></label>
           <label>SAVE <select id="sim-save"><option value="auto">Automático</option><option value="writing">A gravar</option><option value="saved">Confirmado</option><option value="error">Erro</option></select></label>
           <label>Capture <input id="sim-capture" type="text" maxlength="64"></label>
           <label>IR <input id="sim-ir" type="text" maxlength="64"></label>

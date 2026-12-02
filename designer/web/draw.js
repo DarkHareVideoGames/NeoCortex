@@ -1,4 +1,5 @@
-import {reading, enabled, sim} from './simulation.js';
+import {reading, enabled, sim, tunerColors} from './simulation.js';
+import {paintDigits, paintMeter} from './tuner.js';
 
 const palette = {
   clear: '#080808', panel: '#202020', rule: '#353535', text: '#dedede', quiet: '#777777'
@@ -158,6 +159,25 @@ function styleOf(e, screen, value, pressed) {
         Math.round(low + (high-low) * (1-Math.cos(2*Math.PI*phase))/2));
     }
   }
+  if (e.binding === 'bluetooth.scan' && sim.scanning && e.pulseMs) {
+    const phase = Math.floor(performance.now()/50)*50 % e.pulseMs / e.pulseMs;
+    const low = e.pulseMin ?? 25, high = e.pulseMax ?? 100;
+    style.color = blend565(style.color, style.bg ?? palette.clear,
+      Math.round(low + (high-low) * (1-Math.cos(2*Math.PI*phase))/2));
+  }
+  const tune = reading('tuner.note',0,screen);
+  const [normal,green,red] = sim.colors.map((n,i)=>n ? tunerColors[i][n] : undefined);
+  if (e.binding === 'tuner.note') style.color = tune.active ? green ?? e.activeColor ?? '#80cc90' : normal ?? style.color;
+  if (e.binding === 'tuner.cents' || e.binding === 'tuner.state')
+    style.color = tune.active ? green ?? e.activeColor ?? '#80cc90' : !tune.present ? '#888888' : red ?? e.color ?? '#be2828';
+  if (e.binding === 'tuner.muted')
+    style.color = !sim.connected ? '#777777' : sim.muted ? '#be2828' : '#dedede';
+  if (['Needle','Strobe','Arc'].includes(e.type) && e.binding) {
+    active = tune.active;
+    style.color = tune.active ? green ?? e.activeColor ?? '#80cc90' : red ?? e.color ?? '#be2828';
+  }
+  if (e.binding === 'tuner.pref' && i>=11 && i<=13)
+    style.color=[normal ?? '#dedede', green ?? '#80cc90', red ?? '#be2828'][i-11];
   if (pressed && canUse) apply('pressed');
   return {...style, active};
 }
@@ -166,7 +186,7 @@ function rows(ctx, rect, e, screen, style, pressed) {
   const [, , w, h] = rect;
   const i = e.index ?? 0;
   const isPreset = e.type === 'Presets';
-  const current = isPreset ? reading('preset.list.selected', i, screen).active : reading('effect.status', i, screen).active;
+  const current = isPreset ? reading(sim.footTarget >= 0 ? 'preset.list.assigned' : 'preset.list.selected', i, screen).active : reading('effect.status', i, screen).active;
   const high = e.activeColor ?? e.color ?? palette.text;
   const low = e.inactiveColor ?? palette.quiet;
   const fg = color => pressed && e.pressedColor ? style.color : color;
@@ -184,7 +204,7 @@ function rows(ctx, rect, e, screen, style, pressed) {
   const y = Math.floor(h / 2) - 4;
   if (isPreset) {
     label(ctx, reading('preset.list.number', i, screen).text, [9, y + 1, 24, 8], fg(current ? high : low), font);
-    label(ctx, reading('preset.list.name', i, screen).text, [33, y + 1, w - 47, 8], fg(current ? style.color : low), font);
+    label(ctx, reading('preset.list.name', i, screen).text, [33, y + 1, w - (reading('preset.list.assignments',i,screen).active ? 123 : 47), 8], fg(current ? style.color : low), font);
   } else {
     const start = Math.min(62, Math.floor(w / 3)), end = Math.min(27, Math.floor(w / 4));
     label(ctx, reading('effect.slot', i, screen).text, [10, y, start - 10, 8], fg(current ? high : low), font);
@@ -243,7 +263,7 @@ export function paint(ctx, e, screen, image, converted, pressed = false) {
       box(ctx, rect, bg ?? palette.rule, border, e.radius);
       box(ctx, [0, 0, Math.round(progress * (w - Number(e.type === 'Slider'))), h], color, undefined, e.radius);
       break;
-    case 'Knob': {
+    case 'Knob': case 'RotaryKnob': {
       circle(ctx, bg ?? palette.panel, border ?? palette.rule, cx, cy, radius);
       const angle = (Math.round(progress * 270) + 135) * Math.PI / 180;
       line(ctx, color, [cx, cy], [cx + Math.round(Math.cos(angle) * radius), cy + Math.round(Math.sin(angle) * radius)]);
@@ -272,6 +292,18 @@ export function paint(ctx, e, screen, image, converted, pressed = false) {
       }
       break;
     }
+    case 'Needle': case 'Strobe': case 'Arc': paintMeter(ctx,e,screen,style); break;
+    case 'Digits': paintDigits(ctx,e,value.text,color); break;
+    case 'ParameterControl':
+      box(ctx,rect,bg,border,3);
+      ctx.fillStyle = color;
+      for (const direction of [-1,1]) {
+        const tip = direction<0?5:w-5;
+        ctx.beginPath(); ctx.moveTo(tip,cy); ctx.lineTo(tip-direction*5,cy-3);
+        ctx.lineTo(tip-direction*5,cy+3); ctx.fill();
+      }
+      if (active) circle(ctx,color,undefined,cx,cy,3);
+      break;
     case 'Chain': case 'Presets': rows(ctx, rect, e, screen, style, pressed); break;
     default: box(ctx, rect, bg, border, e.radius);
   }

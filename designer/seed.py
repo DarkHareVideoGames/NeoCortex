@@ -167,6 +167,7 @@ for name in project["screens"]:
 
 if __name__ == "__main__":
     from pedalboard import install
+    from unified import install as unify
 
-    install(project)
+    unify(install(project))
     (HERE / "default.json").write_text(json.dumps(project, indent=2, ensure_ascii=False) + "\n")

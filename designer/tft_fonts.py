@@ -1,4 +1,5 @@
 """Expose the exact glyphs from the locally installed TFT_eSPI version."""
+import json
 import re
 from functools import lru_cache
 
@@ -26,4 +27,5 @@ def load_fonts(directory):
 
 def tft_fonts():
     candidates = sorted((ROOT / ".pio/libdeps").glob("*/TFT_eSPI/Fonts"))
-    return load_fonts(candidates[0] if candidates else None)
+    custom = json.loads((ROOT / "designer/fonts/bitmap.json").read_text())
+    return {**load_fonts(candidates[0] if candidates else None), **custom}

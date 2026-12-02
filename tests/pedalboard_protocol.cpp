@@ -38,7 +38,15 @@ int main() {
     const uint8_t change[] = {0x20, 11, 0x28, 5, 0x30, 40, 0x38, 11, 0x40, 11, 0x48, 3};
     nano::Event physical;
     assert(nano::parse(nano::PresetChange, change, sizeof(change), physical));
-    assert(physical.presetIndex == 11 && physical.footswitch == 3 && physical.details.assignments[2] == 11);
+    assert(physical.presetIndex == 11 && physical.footswitch == 3 && physical.footswitchKnown && physical.details.assignments[2] == 11);
+    const uint8_t otherSlot[] = {0x20, 11, 0x28, 5, 0x30, 40, 0x38, 11, 0x40, 11, 0x48, 4};
+    nano::Event withoutActiveSlot;
+    assert(nano::parse(nano::PresetChange, otherSlot, sizeof(otherSlot), withoutActiveSlot));
+    assert(withoutActiveSlot.footswitch == -1 && withoutActiveSlot.footswitchKnown);
+    const uint8_t omittedSlot[] = {0x20, 11, 0x28, 5, 0x30, 40, 0x38, 11, 0x40, 11};
+    nano::Event slotOmittedByDevice;
+    assert(nano::parse(nano::PresetChange, omittedSlot, sizeof(omittedSlot), slotOmittedByDevice));
+    assert(slotOmittedByDevice.footswitch == -1 && !slotOmittedByDevice.footswitchKnown);
 
     uint8_t command[50];
     const uint8_t fx[] = {0x18, 3, 0x20, 0xfa, 0x2e}; // Delay model 6010.

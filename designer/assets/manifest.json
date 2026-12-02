@@ -1,6 +1,6 @@
 {
   "budgetBytes": 153600,
-  "referenceBytes": 252251,
+  "referenceBytes": 252355,
   "assets": {
     "pedals-gate": {
       "source": "source/pedals/gate.png",
@@ -398,6 +398,18 @@
       "mask": 50,
       "resource": "icons-settings"
     },
+    "icons-settings-neo": {
+      "source": "source/icons/settings-neo.png",
+      "preview": "preview/icons-settings-neo.png",
+      "width": 20,
+      "height": 20,
+      "format": "mono",
+      "bytes": 104,
+      "pixels": 50,
+      "palette": 2,
+      "mask": 50,
+      "resource": "icons-settings-neo"
+    },
     "icons-back": {
       "source": "source/icons/back.png",
       "preview": "preview/icons-back.png",
@@ -526,6 +538,8 @@
     "designer/assets/preview/icons-lock.png": "e30f69c9c8be9688a3d51a3f12b60d14e71008c1e236e771d231b46e88bd58a4",
     "designer/assets/source/icons/settings.png": "143ec3520e53b4cbbcca854663120ba90af57b1a77795dde281b4d68c529348f",
     "designer/assets/preview/icons-settings.png": "2c166de810c5b0ffc0dedb346b07450fc41f4e37b6efa60b89e9f6944a964f49",
+    "designer/assets/source/icons/settings-neo.png": "c74df848498cdb54f02be3800b6d552b402a44be1c14c94fe3fe20786e29ec8e",
+    "designer/assets/preview/icons-settings-neo.png": "77a3cdc9b2204963ecc3387303ed46c11c0e157cca0457713610c0289aa53cb0",
     "designer/assets/source/icons/back.png": "be1599cb0fcb45048446736d3cff3a6379f4a0fa1030e9c8152f3464698455ad",
     "designer/assets/preview/icons-back.png": "d620efcb351f1cf52fd2a5b05b0b45d269a265f722b29d8134e278bd518ece71",
     "designer/assets/source/icons/warning.png": "682f55fb068956f3d03fa6eedf8fceeeec720b6320d66bccedd866cae491083e",
@@ -536,7 +550,7 @@
     "designer/assets/preview/icons-connected.png": "3526bd1d7a1e8d47aef781b4722264bebc963852523902abe22ccce98deabbdb",
     "designer/assets/source/icons/disconnected.png": "c27fc5c935410fc87f6b5ee696225044a54a6d015f020789ad6c0ccd6df6063a",
     "designer/assets/preview/icons-disconnected.png": "3752236b7a353b4291d71072d2e2e4985fd871dae972b34df9b490e14390174c",
-    "include/generated/ui_assets.h": "11a63dc0f03ac2d9710779f784e937449cedf4df88fd2342e581a063d44126b8",
-    "designer/assets/preview/contact-sheet.png": "b07251c4e64055b6aaf2b58a03ab6549a398ff21ea0b52ae97af03b22c42b8f4"
+    "include/generated/ui_assets.h": "a03c0ce6c9c3ee4ec29033618d2266a57e03a985b26f9d7b5986b47397ca8b1e",
+    "designer/assets/preview/contact-sheet.png": "3633070090ebe93d5cedb9c9d046421872728a6e366dc53bc135fe94db903ed2"
   }
 }

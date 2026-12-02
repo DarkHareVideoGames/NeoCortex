@@ -5,7 +5,7 @@
 
 namespace panel {
 
-enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm, Bluetooth, Alias, Menu, Selection };
+enum class Page : uint8_t { Performance, Tuner, Browser, Signal, Parameters, Save, Settings, Calibrate, Name, Confirm, Bluetooth, Alias, Menu, Selection, Footswitches, TunerStrobe, TunerDigital, TunerSettings, DisplaySettings, SystemSettings, PerformanceSettings, PowerSettings };
 enum class SaveState : uint8_t { Clean, Dirty, Writing, Saved, Error };
 enum class State : uint8_t { Unknown, Empty, Off, On };
 
@@ -35,7 +35,12 @@ struct View {
     int preset = -1;
     const char* name = "";
     uint8_t bank = 0; // Legacy Designer binding
+    int8_t assignments[4] = {-1,-1,-1,-1};
+    int8_t assignmentTarget = -1;
+    bool fourPresetMode = false;
+    bool assignmentsKnown = false;
     int8_t footswitch = -1; // 1A, 1B, 2A, 2B
+    int8_t presetSwitchColor = -1; // Assignment used to tint the loaded preset number
     SaveState save = SaveState::Clean;
     uint32_t now = 0;
     bool saveOptions = false;
@@ -44,6 +49,19 @@ struct View {
     const char* ir = "";
     Slot slots[7];
     bool tunerValid = false;
+    uint8_t tunerDisplay = 0;
+    uint8_t tunerFlags = 15;
+    uint8_t tunerSmoothing = 0;
+    uint8_t tunerSpeed = 5;
+    uint16_t tunerTimeout = 750;
+    float tunerTolerance = 2;
+    float visualCents = 0;
+    float strobePhase = 0;
+    uint16_t tunerNormal = 0xdefb, tunerGreen = 0x8672, tunerRed = 0xb945;
+    int8_t editSlot = -1;
+    uint8_t parameterKinds[6] = {};
+    uint8_t tunerColorIndex = 0;
+
     const char* note = "";
     float cents = 0;
     bool centered = false;
@@ -53,7 +71,7 @@ struct View {
     bool namesKnown = false;
     uint8_t firstPreset = 0;
     const char* heading = "";
-    Parameter params[3];
+    Parameter params[6];
     uint8_t firstParam = 0;
     uint8_t paramCount = 0;
     const char* message = "";

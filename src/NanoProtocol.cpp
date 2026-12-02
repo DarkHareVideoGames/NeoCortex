@@ -94,6 +94,7 @@ bool parseMeter(const Field& f, Event& event) {
             break;
         case 5:
             event.cents = readFloat(f);
+            event.centsKnown = true;
             if (!std::isfinite(event.cents)) return false;
             break;
         case 6:
@@ -107,7 +108,7 @@ bool parseMeter(const Field& f, Event& event) {
                 return false;
             }
             if (f.number == 6) event.deviationValid = value != 0;
-            else event.centered = value != 0;
+            else { event.centered = value != 0; event.centeredKnown = true; }
             break;
         }
     }
@@ -211,9 +212,14 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
         event.count = 3;
         return true;
     }
+    if (type == Selector) event.selector = 0;
     while (reader.cursor != reader.end) {
         Field field;
         if (!reader.next(field)) return false;
+        if (type == Selector && field.wire == 0) {
+            if (field.number == 3) event.selector = field.value <= 4 ? field.value : -1;
+            if (field.number == 4) event.selectorValue = field.value <= 24 ? field.value : 255;
+        }
         if (type == TunerMode && !parseMode(field, event)) return false;
         if (type == TunerMetering && !parseMeter(field, event)) return false;
         if (type == StateResponse) {
@@ -234,8 +240,10 @@ bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
         if (type == PresetChange && field.wire == 0 && field.number >= 5 && field.number <= 8) {
             event.details.assignments[field.number - 5] = field.value < PresetCount ? field.value : -1;
         }
-        if (type == PresetChange && field.number == 9 && field.wire == 0)
-            event.footswitch = field.value <= 4 ? field.value : 4;
+        if (type == PresetChange && field.number == 9 && field.wire == 0) {
+            event.footswitchKnown = true;
+            event.footswitch = field.value < 4 ? int8_t(field.value) : -1;
+        }
         if ((type == PresetAck || type == RenameResponse) && field.number == 4 && field.wire == 0) {
             event.ok = field.value == 1;
         }

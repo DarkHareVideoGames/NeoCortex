@@ -1,4 +1,5 @@
 import {paint} from './draw.js';
+import {tickTuner} from './tuner.js';
 import {effects, enabled, invoke, notes, reading, shown, sim, trackActions} from './simulation.js';
 
 const $ = id => document.getElementById(id);
@@ -16,8 +17,7 @@ const [contract, original, session, current] = await Promise.all(
 });
 
 function withRequiredScreens(candidate) {
-  candidate.screens.Menu ??= [];
-  candidate.screens.Selection ??= [];
+  for (const id of Object.keys(contract.screens)) candidate.screens[id] ??= [];
   return candidate;
 }
 let project = withRequiredScreens(current || original);
@@ -334,6 +334,13 @@ function renderProperties() {
       select('Alinhamento vertical', 'valign', [['top','Topo'],['center','Meio'],['bottom','Base']], 'top')));
   }
   if (e.type === 'Chain') controls.push(select('Formato', 'variant', [['row','Linha'],['compact','Compacto']], 'row'));
+  if (['Needle','Strobe','Arc','Digits'].includes(e.type)) controls.push(propertyDetails('meter','Geometria do afinador',
+    numeric('Espessura','stroke',1,12,3),
+    ...(e.type === 'Digits' ? [] : [
+      numeric('Segmentos','segments',4,64,32), numeric('Espaçamento (%)','gap',1,95,32),
+      numeric('Escala (± cents)','scale',10,100,50),
+      check('Triângulos centrais',inputControl({type:'checkbox'},e.triangles!==false,value=>set('triangles',value)))
+    ])));
   controls.push(propertyDetails('states', 'Estados',
     el('h2', {}, 'Ativo'), colorRow('active'), el('h2', {}, 'Inativo'), colorRow('inactive'),
     el('h2', {}, 'Pressionado'), colorRow('pressed')));
@@ -580,14 +587,15 @@ stage.on('mousedown touchstart', event => {
   if (!p) return;
   if (preview) {
     const e = actionAt(p);
-    const target = contact = {id: e?.id, start: p, at: performance.now(),
+    const target = contact = {id: e?.id, start: p, at: performance.now(), y:p.y,
+      travel:e?.action==='parameter.adjust' ? sim.values[e.arg ?? 0] : 0,
       swipe: actionAt(p, a => ['preset.swipe','preset.header_swipe'].includes(a.action))};
     if (e?.longAction) target.timer = setTimeout(() => {
       if (contact !== target || target.dragged) return;
       target.consumed = true;
       simulate({...e, action:e.longAction, arg:e.longArg}, 0, performance.now() - target.at);
     }, project.pedalboard?.holdMs ?? 600);
-    if (e && trackActions.has(e.action)) simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
+    if (e?.action === 'settings.brightness') simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
     else draw();
     return;
   }
@@ -603,7 +611,15 @@ stage.on('mousemove touchmove', () => {
   if (preview && contact) {
     const e = elements().find(e => e.id === contact.id);
     if (Math.max(Math.abs(p.x-contact.start.x),Math.abs(p.y-contact.start.y)) >= 14) contact.dragged = true;
-    if (e && !contact.consumed && trackActions.has(e.action)) simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
+    if (e?.action === 'parameter.adjust' && !contact.consumed) {
+      const travel = contact.y-p.y;
+      if (Math.abs(travel)>=2) {
+        contact.travel=clamp(contact.travel+travel*(Math.abs(p.x-contact.start.x)>18 ? .0015 : .008),0,1);
+        contact.y=p.y;
+        simulate(e, contact.travel);
+      }
+    } else if (e?.action === 'settings.brightness' && !contact.consumed)
+      simulate(e, clamp((p.x - e.x) / Math.max(1, e.w - 1), 0, 1));
     return;
   }
   if (!marquee) return;
@@ -627,7 +643,7 @@ stage.on('mouseup touchend', () => {
     else if (e && !touch.dragged && !trackActions.has(e.action)) {
       if (e.longAction && held >= (project.pedalboard?.holdMs ?? 600))
         simulate({...e, action:e.longAction, arg:e.longArg}, 0, held);
-      else if (e.action) simulate(e, 0, held);
+      else if (e.action) simulate(e, e.action==='parameter.step' ? clamp((touch.start.x-e.x)/e.w,0,1) : 0, held);
       else draw();
     }
     else if (screen === 'Calibrate' && ++sim.calibrate >= 4) changeScreen('Settings');
@@ -869,8 +885,10 @@ const setPreview = () => {
 
 const simInputs = {
   'sim-preset':'preset', 'sim-note':'note', 'sim-cents':'cents', 'sim-signal':'signal',
-  'sim-ble':'connected','sim-dirty':'dirty','sim-lock':'locked','sim-effect':'effect',
-  'sim-footswitch':'footswitch','sim-capture':'capture','sim-ir':'ir','sim-save':'saveState'
+  'sim-ble':'connected','sim-paired':'saved','sim-scanning':'scanning','sim-dirty':'dirty','sim-lock':'locked','sim-effect':'effect',
+  'sim-footswitch':'footswitch','sim-capture':'capture','sim-ir':'ir','sim-save':'saveState',
+  'sim-tuner-open':'tunerOpen','sim-tuner-mode':'tunerMode','sim-centered':'manualCentered','sim-mute':'muted',
+  'sim-frequency':'frequency'
 };
 
 function syncSimulation() {
@@ -881,6 +899,8 @@ function syncSimulation() {
   }
   $('sim-active').checked = sim.active[sim.effect];
   $('sim-empty').checked = sim.empty[sim.effect];
+  sim.layoutRate = project.tuner?.strobeRate ?? 100;
+  $('strobe-rate').value = sim.layoutRate;
   $('hold-ms').value = project.pedalboard?.holdMs ?? 600;
   $('budget-kib').value = project.pedalboard?.budgetKiB ?? 150;
   $('cents').textContent = sim.cents > 0 ? `+${sim.cents}` : String(sim.cents);
@@ -892,8 +912,12 @@ for (const [id,key] of Object.entries(simInputs)) {
   control.addEventListener(id === 'sim-cents' ? 'input' : 'change', () => {
     if (control.type === 'checkbox') sim[key] = control.checked;
     else if (key === 'preset') sim.preset = clamp(Math.round(control.valueAsNumber || sim.preset),1,64);
-    else if (key === 'effect' || key === 'cents' || key === 'footswitch') sim[key] = Number(control.value);
+    else if (['effect','cents','footswitch','tunerMode','frequency'].includes(key)) sim[key] = Number(control.value);
     else sim[key] = control.value;
+    if (key === 'frequency') sim.frequency=clamp(sim.frequency || 440,400,480);
+    if (key === 'tunerOpen' || key === 'tunerMode' && sim.tunerOpen)
+      changeScreen(sim.tunerOpen ? ['Tuner','TunerStrobe','TunerDigital'][sim.tunerMode] : 'Performance');
+    tickTuner(performance.now());
     if (key === 'saveState') sim.savedAt = undefined;
     if (key === 'preset') {
       sim.firstPreset = clamp(sim.preset-3,0,59);
@@ -912,6 +936,17 @@ for (const [id,key,min,max,defaultValue] of [['hold-ms','holdMs',250,2000,600],[
     project.pedalboard[key] = clamp($(id).valueAsNumber || defaultValue,min,max);
   });
 }
+$('strobe-rate').onchange = () => mutate(() => {
+  project.tuner ??= {};
+  project.tuner.strobeRate = clamp(Math.round($('strobe-rate').valueAsNumber || 100),25,200);
+  sim.layoutRate = project.tuner.strobeRate;
+});
+setInterval(() => {
+  if (['Tuner','TunerStrobe','TunerDigital'].includes(screen)) {
+    tickTuner(performance.now());
+    drawing.batchDraw();
+  }
+}, 33);
 setInterval(() => {
   if (sim.savedAt && performance.now() - sim.savedAt >= 1000) {
     sim.saveState = 'auto'; sim.savedAt = undefined; syncSimulation(); draw();
@@ -950,8 +985,7 @@ function openLibrary(target = null) {
 }
 $('asset-library').onclick = () => openLibrary();
 
-const screenOrder = ['Performance', 'Tuner', 'Browser', 'Signal', 'Parameters', 'Save', 'Settings',
-  'Bluetooth', 'Calibrate', 'Name', 'Confirm', 'Alias', 'Menu', 'Selection'];
+const screenOrder = Object.keys(contract.screens);
 for (const id of screenOrder) {
   const title = contract.screens[id];
   const page = button(title,title,() => changeScreen(id));

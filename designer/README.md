@@ -62,3 +62,57 @@ designer/.venv/bin/python designer/compiler.py --asset-report
 ```
 
 [Inventário gráfico da aplicação](assets/firmware-budget.json) · [Folha de contacto](assets/preview/contact-sheet.png) · [Designer em Performance](screenshots/performance.png) · [Preset modificado](screenshots/performance-modified.png) · [Biblioteca visual](screenshots/asset-library.png)
+
+## Interface unificada v0.4
+
+O layout canónico está em `designer/default.json`. `designer/unified.py` define os ecrãs de referência, com os mesmos bindings, ações e parâmetros geométricos exportados para o firmware. Os tipos Needle, Strobe, Arc, Digits, RotaryKnob e ParameterControl são desenhados por código. Os glifos OFL de Barlow Semi Condensed e Rajdhani são rasterizados para TFT_eSPI por `tools/generate_tft_fonts.py`. O Designer usa os mesmos bitmaps de fonte.
+
+### Footswitch Manager e edição
+
+- **Settings → Footswitches** abre a grelha I-A / II-A e I-B / II-B. O preset carregado e os quatro presets atribuídos são dados independentes. O indicador de posição ativa usa a notificação do Nano. Em modo de dois presets, só as posições I-A e II-A estão disponíveis para alterações.
+- A confirmação da atribuição relê o preset ativo e as quatro posições antes de escrever. A operação fica indisponível enquanto houver alterações por gravar, porque o Nano pode recarregar o preset durante a atribuição. O firmware relê a associação para confirmar.
+- Os nomes de Capture e IR seguem os seletores ativos e os catálogos de slots. O campo de nome aninhado pode continuar a identificar o recurso guardado anteriormente no preset. Quando muda o seletor e o catálogo não permite identificar o novo nome, o ecrã mostra o identificador confirmado. Uma mudança física ou uma seleção pendente invalida o nome e as respostas anteriores até à sincronização.
+- O editor usa arrasto vertical para parâmetros contínuos. Afastar o dedo horizontalmente do ponto inicial reduz a sensibilidade. Valores discretos seguem os degraus do modelo. As opções enumeradas usam setas e os parâmetros com dois estados alternam com um toque. **MORE** percorre grupos de seis. A fila de BLE reúne atualizações intermédias e envia o último valor.
+
+### Afinador
+
+O Nano Cortex continua a fornecer a nota, o desvio, o centro, o modo, o estado MUTE e a referência. A apresentação usa o desvio assinado recebido. Um desvio abaixo de zero desloca o indicador à esquerda. O protocolo pode omitir o campo de desvio quando é zero e o campo de validade nem sempre é consistente. O firmware exige uma nota válida e um desvio finito, respeita o centro explícito quando presente e invalida a apresentação ao perder a leitura ou a ligação. A tolerância e a suavização são apenas gráficas.
+
+**Settings → Tuner** distingue as opções locais das ações **NANO MUTE/LIVE** e **NANO REF**. As definições locais são guardadas na NVS ao escolher uma opção. A referência sobe num toque curto e desce num toque prolongado. O Strobe é uma visualização do desvio reportado pelo Nano.
+
+| Modo | Preview |
+| --- | --- |
+| NEO Needle | [Desvio negativo](screenshots/neo-needle.png) |
+| NEO Strobe | [Desvio positivo](screenshots/neo-strobe.png) |
+| NEO Digital | [Centrado](screenshots/neo-digital.png), [sem sinal](screenshots/neo-digital-no-signal.png) |
+
+### Primeiro emparelhamento
+
+Sem uma identidade BLE guardada, o CYD abre o Bluetooth Manager e inicia a procura. O símbolo Bluetooth pulsa enquanto procura; o ecrã indica EXIT + CAPTURE no Nano Cortex. A ligação continua a exigir seleção manual do dispositivo. No simulador, desmarca **Nano associado** e marca **À procura** para pré-visualizar este estado.
+
+[Performance](screenshots/unified-performance.png) · [Footswitch Manager](screenshots/footswitch-manager.png) · [Editor FX](screenshots/fx-editor.png) · [Editor Capture](screenshots/capture-editor.png) · [Editor IR](screenshots/cabinet-editor.png)
+
+### Compilação e medições
+
+| Métrica ST7789 | v0.3 | v0.4 |
+| --- | ---: | ---: |
+| Flash PlatformIO | 913 449 B | 979 005 B |
+| Binário gravável | 920 032 B | 985 584 B |
+| Limite de aplicação | 1 310 720 B | 1 310 720 B |
+| RAM estática | 78 236 B | 78 388 B |
+| Heap livre com BLE ligado | 157 836 B | 157 588 B |
+| Maior bloco livre | 110 580 B | 110 580 B |
+
+A compilação ILI9341 ocupa 979 081 B de Flash de aplicação e 78 388 B de RAM estática. Os recursos raster exportados ocupam 139 354 B dos 153 600 B do orçamento gráfico. O inventário inclui o tamanho individual de cada imagem incorporada.
+
+O comando série `tuner stats` imprime o total de frames do afinador, o pior tempo observado de renderização, o intervalo mais recente entre amostras e a latência máxima entre a notificação recebida e o fim da chamada de renderização. Estes valores não incluem a aquisição de áudio anterior à notificação nem uma medição óptica do LCD. `status` e `pedalboard` leem a memória e o estado atual sem escrever no Nano.
+
+O diagnóstico série `footswitches` mostra o modo, o preset carregado, a posição ativa reportada e a tabela I-A, I-B, II-A, II-B. Quando o estado tem duas atribuições para o mesmo preset e não inclui uma posição ativa, o cabeçalho permanece neutro.
+
+### Validação desta versão
+
+A imagem ST7789 foi gravada por `/dev/ttyUSB0` com verificação de hash. O CYD arrancou a 240 MHz, identificou o ST7789 a 320 × 240 e voltou a ligar-se ao Nano previamente associado. O diagnóstico confirmou as quatro atribuições em 4-Preset Mode, acompanhou mudanças do preset e dos seletores e registou o regresso ao estado limpo ao repor os seletores. O nome da Capture carregada mudou sem gravar o preset.
+
+Os testes nativos com dados de protocolo validaram a codificação da atribuição, os seletores, a resolução de nomes, o desvio assinado, as leituras inválidas e a paragem visual do Strobe. O ensaio do Designer validou navegação, confirmação simulada de atribuição, arrasto de um knob, os três modos, a imobilização quando centrado e a perda de sinal. Os testes automáticos em hardware usaram diagnósticos de leitura e a sincronização BLE normal.
+
+O ensaio com sinal de instrumento, a comparação visual dos quatro LEDs, a medição de FPS/latência no LCD com sinal e a escrita persistente de atribuições em hardware continuam por validar.

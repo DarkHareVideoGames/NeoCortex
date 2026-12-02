@@ -59,6 +59,10 @@ struct Event {
     int8_t muted = -1;
     int8_t deviationValid = -1;
     bool centered = false;
+    bool centeredKnown = false;
+    bool centsKnown = false;
+    int8_t selector = -1;
+    uint8_t selectorValue = 0;
     bool valid = false;
     float hz = 0;
     float cents = 0;
@@ -66,6 +70,7 @@ struct Event {
     bool hasNames = false;
     bool hasSlotNames = false;
     int8_t footswitch = -1;
+    bool footswitchKnown = false;
     bool ok = false;
     int8_t slot = -1;
     uint8_t count = 0;

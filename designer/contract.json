@@ -1,51 +1,718 @@
 {
   "screens": {
-    "Performance":"Performance","Tuner":"Tuner","Browser":"Preset Browser","Signal":"Signal Chain",
-    "Parameters":"Parameter Editor","Save":"Save Preset","Settings":"Settings","Calibrate":"Calibração",
-    "Name":"Nome do preset","Confirm":"Confirmação","Bluetooth":"Bluetooth Manager","Alias":"Nome Bluetooth", "Menu":"Main Menu", "Selection":"Slot Selection"
+    "Performance": "Performance",
+    "Tuner": "NEO Needle",
+    "Browser": "Preset Browser",
+    "Signal": "Signal Chain",
+    "Parameters": "Parameter Editor",
+    "Save": "Save Preset",
+    "Settings": "Settings",
+    "Calibrate": "Calibração",
+    "Name": "Nome do preset",
+    "Confirm": "Confirmação",
+    "Bluetooth": "Bluetooth Manager",
+    "Alias": "Nome Bluetooth",
+    "Menu": "Main Menu",
+    "Selection": "Slot Selection",
+    "Footswitches": "Footswitch Manager",
+    "TunerStrobe": "NEO Strobe",
+    "TunerDigital": "NEO Digital",
+    "TunerSettings": "Tuner Settings",
+    "DisplaySettings": "Display Settings",
+    "SystemSettings": "System",
+    "PerformanceSettings": "Performance Settings",
+    "PowerSettings": "Power Settings"
   },
   "types": {
-    "Text":"Texto estático","Dynamic":"Texto dinâmico","Image":"Imagem","Icon":"Ícone","Rectangle":"Retângulo",
-    "Circle":"Círculo","Line":"Linha","Button":"Botão","Slider":"Slider","Knob":"Knob","Switch":"Switch",
-    "Led":"LED","Progress":"Barra de progresso","Meter":"Tuner meter","Chain":"Signal chain","Presets":"Lista de presets"
+    "Text": "Texto estático",
+    "Dynamic": "Texto dinâmico",
+    "Image": "Imagem",
+    "Icon": "Ícone",
+    "Rectangle": "Retângulo",
+    "Circle": "Círculo",
+    "Line": "Linha",
+    "Button": "Botão",
+    "Slider": "Slider",
+    "Knob": "Knob",
+    "Switch": "Switch",
+    "Led": "LED",
+    "Progress": "Barra de progresso",
+    "Meter": "Tuner meter",
+    "Chain": "Signal chain",
+    "Presets": "Lista de presets",
+    "Needle": "Escala Needle",
+    "Strobe": "Anéis Strobe",
+    "Arc": "Escala Digital",
+    "Digits": "Glifos segmentados",
+    "RotaryKnob": "RotaryKnob",
+    "ParameterControl": "Seletor de parâmetro"
   },
   "bindings": {
-    "preset.name":1,"preset.number":1,"preset.bank":1,"preset.footswitch":1,"project.save_icon":1,"project.save_visible":1,"project.save_options":1,"project.rename_options":1,"preset.known":1,"preset.named":1,"preset.ready":1,
-    "preset.list.name":5,"preset.list.number":5,"preset.list.selected":5,"project.modified":1,
-    "tuner.note":1,"tuner.cents":1,"tuner.frequency":1,"tuner.valid":1,"tuner.centered":1,"tuner.muted":1,
-    "bluetooth.connected":1,"bluetooth.status":1,"bluetooth.device_name":1,"bluetooth.headline":1,"bluetooth.message":1,
-    "bluetooth.row.name":3,"bluetooth.row.meta":3,"bluetooth.row.selected":3,"bluetooth.row.associated":3,
-    "bluetooth.row.present":3,"bluetooth.scan":1,"bluetooth.connectable":1,"bluetooth.disconnectable":1,
-    "bluetooth.auto":1,"bluetooth.release":1,"bluetooth.saved":1,
-    "effect.art":7,"effect.caption":7,"effect.capture":1,"effect.ir":1,"effect.active":7,"effect.off":7,"effect.name":7,"effect.slot":7,"effect.status":7,
-    "effect.parameter.name":3,"effect.parameter.value":3,"effect.parameter.position":3,"effect.parameter.present":3,
-    "effect.parameter.more":1,
-    "selection.name":5,"selection.available":5,"view.heading":1,"view.message":1,"view.pending_name":1,"view.confirm_title":1,
-    "view.locked":1,"view.unlocked":1,"view.brightness":1,"view.calibration_step":4
+    "preset.name": 1,
+    "preset.number": 1,
+    "preset.bank": 1,
+    "preset.footswitch": 1,
+    "project.save_icon": 1,
+    "project.save_visible": 1,
+    "project.save_options": 1,
+    "project.rename_options": 1,
+    "preset.known": 1,
+    "preset.named": 1,
+    "preset.ready": 1,
+    "preset.list.name": 5,
+    "preset.list.number": 5,
+    "preset.list.selected": 5,
+    "project.modified": 1,
+    "tuner.note": 1,
+    "tuner.cents": 1,
+    "tuner.frequency": 1,
+    "tuner.valid": 1,
+    "tuner.centered": 1,
+    "tuner.muted": 1,
+    "bluetooth.connected": 1,
+    "bluetooth.status": 1,
+    "bluetooth.device_name": 1,
+    "bluetooth.headline": 1,
+    "bluetooth.message": 1,
+    "bluetooth.row.name": 3,
+    "bluetooth.row.meta": 3,
+    "bluetooth.row.selected": 3,
+    "bluetooth.row.associated": 3,
+    "bluetooth.row.present": 3,
+    "bluetooth.scan": 1,
+    "bluetooth.connectable": 1,
+    "bluetooth.disconnectable": 1,
+    "bluetooth.auto": 1,
+    "bluetooth.release": 1,
+    "bluetooth.saved": 1,
+    "effect.art": 7,
+    "effect.caption": 7,
+    "effect.capture": 1,
+    "effect.ir": 1,
+    "effect.active": 7,
+    "effect.off": 7,
+    "effect.name": 7,
+    "effect.slot": 7,
+    "effect.status": 7,
+    "effect.parameter.name": 6,
+    "effect.parameter.value": 6,
+    "effect.parameter.position": 6,
+    "effect.parameter.present": 6,
+    "effect.parameter.more": 1,
+    "selection.name": 5,
+    "selection.available": 5,
+    "view.heading": 1,
+    "view.message": 1,
+    "view.pending_name": 1,
+    "view.confirm_title": 1,
+    "view.locked": 1,
+    "view.unlocked": 1,
+    "view.brightness": 1,
+    "view.calibration_step": 4,
+    "tuner.state": 1,
+    "tuner.shows": 4,
+    "tuner.pref": 16,
+    "tuner.mode": 3,
+    "tuner.colors": 3,
+    "footswitch.label": 4,
+    "footswitch.number": 4,
+    "footswitch.name": 4,
+    "footswitch.active": 4,
+    "footswitch.enabled": 4,
+    "footswitch.mode": 1,
+    "preset.list.assignments": 5,
+    "preset.list.assigned": 5,
+    "effect.editor.art": 1,
+    "effect.editor.slot": 1,
+    "effect.editor.active": 1,
+    "effect.editor.kind": 3,
+    "effect.editor.fx": 1,
+    "effect.parameter.rotary": 6,
+    "effect.parameter.choice": 6,
+    "effect.parameter.boolean": 6,
+    "effect.parameter.label": 6,
+    "system.status": 1,
+    "footswitch.target": 1
   },
   "actions": {
-    "screen.navigate":{"Performance":[0,1,2,3,5,6,7],"Tuner":[2],"Browser":[2],"Signal":[2,4,5],"Parameters":[2],"Save":[2],"Settings":[2,3,4],"Bluetooth":[2],"Name":[2],"Alias":[2],"Confirm":[2],"Menu":[0,1,2,3,4,5],"Selection":[4]},
-    "preset.discard":{"Save":[0]},"preset.header_swipe":{"Performance":[0]},"effect.edit":{"Performance":[0,1,2,3,4,5,6]},"effect.select":{"Parameters":[0]},"selection.choose":{"Selection":[0,1,2,3,4]},"selection.scroll":{"Selection":[0,1]},"selection.back":{"Selection":[0]},
-    "preset.previous":{"Performance":[0]},"preset.next":{"Performance":[0]},
-    "preset.choose":{"Browser":[0,1,2,3,4]},"preset.scroll":{"Browser":[0,1]},"preset.swipe":{"Browser":[0]},
-    "preset.save":{"Save":[0]},"preset.copy":{"Save":[0]},"preset.rename":{"Save":[0]},"preset.cancel":{"Save":[0]},
-    "preset.back":{"Browser":[0]},
-    "tuner.open":{"Performance":[0]},"tuner.close":{"Tuner":[0]},"tuner.mute":{"Tuner":[0]},"tuner.reference":{"Tuner":[0]},
-    "effect.toggle":{"Signal":[0,1,2,3,4,5,6],"Performance":[0,1,2,3,4,5,6]},
-    "parameter.adjust":{"Parameters":[0,1,2]},"parameter.back":{"Parameters":[0]},"parameter.revert":{"Parameters":[0]},
-    "parameter.more":{"Parameters":[0]},"parameter.save":{"Parameters":[0]},
-    "settings.lock":{"Settings":[0]},"settings.calibrate":{"Settings":[0]},"settings.diagnostics":{"Settings":[0]},
-    "settings.brightness":{"Settings":[0]},
-    "bluetooth.scan":{"Bluetooth":[0]},"bluetooth.connect":{"Bluetooth":[0]},"bluetooth.disconnect":{"Bluetooth":[0]},
-    "bluetooth.auto":{"Bluetooth":[0]},"bluetooth.release":{"Bluetooth":[0]},"bluetooth.forget":{"Bluetooth":[0]},
-    "bluetooth.scroll":{"Bluetooth":[0,1]},"bluetooth.select":{"Bluetooth":[0,1,2]},
-    "bluetooth.back":{"Bluetooth":[0]},"bluetooth.alias":{"Bluetooth":[0]},
-    "keyboard.key":{"Name":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39],"Alias":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]},
-    "keyboard.cancel":{"Name":[0],"Alias":[0]},"keyboard.erase":{"Name":[0],"Alias":[0]},
-    "keyboard.continue":{"Name":[0],"Alias":[0]},
-    "confirm.cancel":{"Confirm":[0]},"confirm.accept":{"Confirm":[0]}
+    "screen.navigate": {
+      "Performance": [
+        0,
+        1,
+        2,
+        3,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "Tuner": [
+        2,
+        9
+      ],
+      "Browser": [
+        2
+      ],
+      "Signal": [
+        2,
+        4,
+        5
+      ],
+      "Parameters": [
+        2,
+        4
+      ],
+      "Save": [
+        2
+      ],
+      "Settings": [
+        0,
+        2,
+        3,
+        4,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "Bluetooth": [
+        2
+      ],
+      "Name": [
+        2
+      ],
+      "Alias": [
+        2
+      ],
+      "Confirm": [
+        2
+      ],
+      "Menu": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "Selection": [
+        4
+      ],
+      "TunerStrobe": [
+        2,
+        9
+      ],
+      "TunerDigital": [
+        2,
+        9
+      ],
+      "Footswitches": [
+        2,
+        4
+      ],
+      "TunerSettings": [
+        2,
+        4
+      ],
+      "DisplaySettings": [
+        2,
+        4
+      ],
+      "SystemSettings": [
+        2,
+        4
+      ],
+      "PerformanceSettings": [
+        2,
+        4
+      ],
+      "PowerSettings": [
+        2,
+        4
+      ]
+    },
+    "preset.discard": {
+      "Save": [
+        0
+      ]
+    },
+    "preset.header_swipe": {
+      "Performance": [
+        0
+      ]
+    },
+    "effect.edit": {
+      "Performance": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    "effect.select": {
+      "Parameters": [
+        0
+      ]
+    },
+    "selection.choose": {
+      "Selection": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "selection.scroll": {
+      "Selection": [
+        0,
+        1
+      ]
+    },
+    "selection.back": {
+      "Selection": [
+        0
+      ]
+    },
+    "preset.previous": {
+      "Performance": [
+        0
+      ]
+    },
+    "preset.next": {
+      "Performance": [
+        0
+      ]
+    },
+    "preset.choose": {
+      "Browser": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "preset.scroll": {
+      "Browser": [
+        0,
+        1
+      ]
+    },
+    "preset.swipe": {
+      "Browser": [
+        0
+      ]
+    },
+    "preset.save": {
+      "Save": [
+        0
+      ]
+    },
+    "preset.copy": {
+      "Save": [
+        0
+      ]
+    },
+    "preset.rename": {
+      "Save": [
+        0
+      ]
+    },
+    "preset.cancel": {
+      "Save": [
+        0
+      ]
+    },
+    "preset.back": {
+      "Browser": [
+        0
+      ]
+    },
+    "tuner.open": {
+      "Performance": [
+        0
+      ]
+    },
+    "tuner.close": {
+      "Tuner": [
+        0
+      ],
+      "TunerStrobe": [
+        0
+      ],
+      "TunerDigital": [
+        0
+      ]
+    },
+    "tuner.mute": {
+      "Tuner": [
+        0
+      ],
+      "TunerStrobe": [
+        0
+      ],
+      "TunerDigital": [
+        0
+      ]
+    },
+    "tuner.reference": {
+      "Tuner": [
+        0
+      ],
+      "TunerStrobe": [
+        0
+      ],
+      "TunerDigital": [
+        0
+      ]
+    },
+    "effect.toggle": {
+      "Signal": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "Performance": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    "parameter.adjust": {
+      "Parameters": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "parameter.back": {
+      "Parameters": [
+        0
+      ]
+    },
+    "parameter.revert": {
+      "Parameters": [
+        0
+      ]
+    },
+    "parameter.more": {
+      "Parameters": [
+        0
+      ]
+    },
+    "parameter.save": {
+      "Parameters": [
+        0
+      ]
+    },
+    "settings.lock": {
+      "Performance": [
+        0
+      ],
+      "Settings": [
+        0
+      ],
+      "SystemSettings": [
+        0
+      ],
+      "PerformanceSettings": [
+        0
+      ]
+    },
+    "settings.calibrate": {
+      "Settings": [
+        0
+      ]
+    },
+    "settings.diagnostics": {
+      "Settings": [
+        0
+      ]
+    },
+    "settings.brightness": {
+      "Settings": [
+        0
+      ],
+      "DisplaySettings": [
+        0
+      ]
+    },
+    "bluetooth.scan": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.connect": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.disconnect": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.auto": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.release": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.forget": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.scroll": {
+      "Bluetooth": [
+        0,
+        1
+      ]
+    },
+    "bluetooth.select": {
+      "Bluetooth": [
+        0,
+        1,
+        2
+      ]
+    },
+    "bluetooth.back": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "bluetooth.alias": {
+      "Bluetooth": [
+        0
+      ]
+    },
+    "keyboard.key": {
+      "Name": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39
+      ],
+      "Alias": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39
+      ]
+    },
+    "keyboard.cancel": {
+      "Name": [
+        0
+      ],
+      "Alias": [
+        0
+      ]
+    },
+    "keyboard.erase": {
+      "Name": [
+        0
+      ],
+      "Alias": [
+        0
+      ]
+    },
+    "keyboard.continue": {
+      "Name": [
+        0
+      ],
+      "Alias": [
+        0
+      ]
+    },
+    "confirm.cancel": {
+      "Confirm": [
+        0
+      ]
+    },
+    "confirm.accept": {
+      "Confirm": [
+        0
+      ]
+    },
+    "tuner.option": {
+      "TunerSettings": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    "footswitch.choose": {
+      "Footswitches": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    "parameter.step": {
+      "Parameters": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "effect.editor.toggle": {
+      "Parameters": [
+        0
+      ]
+    },
+    "settings.power": {
+      "SystemSettings": [
+        0
+      ],
+      "PowerSettings": [
+        0
+      ]
+    }
   },
-  "navigation": ["Preset Browser","Signal Chain","Settings","Bluetooth Manager","Performance","Save Preset","Main Menu","Save / Rename"],
-  "fonts": {"Classic":"TFT clássico (6×8)","Sans12":"FreeSans Bold 12","Sans18":"FreeSans Bold 18","Sans24":"FreeSans Bold 24"},
-  "formats": {"rgb565":"RGB565","mono":"Monocromático (1 bit)","indexed4":"Paleta (4 bits)","indexed8":"Paleta (8 bits)"}
+  "navigation": [
+    "Preset Browser",
+    "Signal Chain",
+    "Settings",
+    "Bluetooth Manager",
+    "Performance",
+    "Save Preset",
+    "Main Menu",
+    "Save / Rename",
+    "Footswitch Manager",
+    "Tuner Settings",
+    "Display Settings",
+    "System",
+    "Touch Calibration",
+    "Performance / Stage Lock",
+    "Power"
+  ],
+  "fonts": {
+    "Classic": "TFT clássico (6×8)",
+    "Sans12": "FreeSans Bold 12",
+    "Sans18": "FreeSans Bold 18",
+    "Sans24": "FreeSans Bold 24",
+    "Barlow14": "Barlow Semi Condensed 14",
+    "Barlow18": "Barlow Semi Condensed 18",
+    "Rajdhani32": "Rajdhani Bold 32",
+    "Rajdhani110": "Rajdhani Bold 110",
+    "Rajdhani86": "Rajdhani Bold 86"
+  },
+  "formats": {
+    "rgb565": "RGB565",
+    "mono": "Monocromático (1 bit)",
+    "indexed4": "Paleta (4 bits)",
+    "indexed8": "Paleta (8 bits)"
+  }
 }

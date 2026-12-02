@@ -4,6 +4,7 @@
 #include <TFT_eSPI.h>
 #include <cstring>
 #include <cmath>
+#include "generated/NeoFonts.h"
 
 namespace panel {
 namespace {
@@ -18,6 +19,7 @@ constexpr uint16_t rgb(unsigned hex) {
 }
 constexpr uint16_t Background = rgb(0x080808), Quiet = rgb(0x777777);
 constexpr uint16_t White = rgb(0xDEDEDE), Rule = rgb(0x353535);
+constexpr const char* FootLabels[] = {"FS I-A", "FS I-B", "FS II-A", "FS II-B"};
 constexpr uint16_t DefaultPanel = rgb(0x202020);
 constexpr unsigned BacklightChannel = 7;
 
@@ -34,7 +36,6 @@ uint32_t drawn[Tiles];
 bool valid[Tiles];
 uint8_t nextTile;
 uint8_t hitFlags[MaxLayers];
-uint32_t lastPulseFrame;
 uint32_t pulseBucket;
 
 // The display fonts contain ASCII. Preserve common musical symbols and
@@ -77,7 +78,7 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
     switch (id) {
         case Binding::PresetName: return {v.name};
         case Binding::PresetFootswitch:
-            return {v.footswitch < 0 ? "" : v.footswitch < 2 ? "FS I" : "FS II"};
+            return {v.footswitch < 0 ? "" : FootLabels[v.footswitch]};
         case Binding::ProjectSaveIcon: return {"", 0, v.save != SaveState::Clean};
         case Binding::ProjectSaveVisible: return {"", 0, v.save != SaveState::Clean};
         case Binding::ProjectRenameOptions: return {"", 0, v.saveOptions};
@@ -87,8 +88,21 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
         case Binding::EffectCapture: return {v.capture};
         case Binding::EffectIr: return {v.ir};
         case Binding::EffectArt: return {v.slots[i].art, 0, v.slots[i].state == State::On};
-        case Binding::EffectCaption:
-            return {v.slots[i].state == State::Empty ? "" : v.slots[i].name ? v.slots[i].name : "?"};
+        case Binding::EffectCaption: {
+            if (v.slots[i].state == State::Empty || v.slots[i].state == State::Unknown) return {};
+            constexpr const char* families[][2] = {{"gate","GATE"},{"compressor","COMP"},{"overdrive","DRIVE"},{"distortion","DIST"},
+                {"fuzz","FUZZ"},{"boost","BOOST"},{"eq","EQ"},{"chorus","CHORUS"},{"phaser","PHASE"},{"flanger","FLANGE"},
+                {"tremolo","TREM"},{"delay","DELAY"},{"reverb","REVERB"},{"pitch","PITCH"},{"utility","UTIL"},
+                {"wah","WAH"},{"filter","FILTER"},{"doubler","DOUBLE"}};
+            for (const auto& family : families) if (!strcmp(v.slots[i].art,family[0])) return {family[1]};
+            return {""};
+        }
+        case Binding::EffectEditorSlot: return {v.editSlot >= 0 ? SlotLabels[v.editSlot] : ""};
+        case Binding::EffectEditorActive: return {"",0,v.editSlot >= 0 && v.slots[v.editSlot].state == State::On};
+        case Binding::EffectEditorFx: return {"",0,v.editSlot >= 0};
+        case Binding::EffectEditorKind: return {"",0,v.editSlot >= 0 &&
+            i == unsigned(v.editSlot == 2 ? 1 : v.editSlot == 3 ? 2 : 0)};
+        case Binding::EffectEditorArt: return {v.editSlot == 2 ? "amp" : v.editSlot == 3 ? "cab" : "generic"};
         case Binding::PresetNumber:
             if (v.preset < 0) return {"--"};
             snprintf(output, sizeof(output), "%02d", v.preset + 1);
@@ -100,6 +114,30 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
         case Binding::PresetKnown: return {"", 0, v.preset >= 0};
         case Binding::PresetNamed: return {"", 0, v.name[0] != 0};
         case Binding::PresetReady: return {"", 0, ready && v.preset >= 0};
+        case Binding::FootswitchLabel: return {FootLabels[i]};
+        case Binding::FootswitchTarget: return {v.assignmentTarget < 0 ? "" : FootLabels[v.assignmentTarget]};
+        case Binding::FootswitchMode: return {v.assignmentsKnown ? v.fourPresetMode ? "4-PRESET MODE" : "2-PRESET MODE" : "MODO INDISPONIVEL"};
+        case Binding::FootswitchEnabled: return {"", 0, v.assignmentsKnown && ready && (v.fourPresetMode || i % 2 == 0)};
+        case Binding::FootswitchActive: return {"", 0, v.footswitch == int(i)};
+        case Binding::FootswitchNumber:
+            if (!v.assignmentsKnown || v.assignments[i] < 0) return {"--"};
+            snprintf(output, sizeof(output), "%02d", v.assignments[i] + 1);
+            return {output};
+        case Binding::FootswitchName:
+            if (!v.assignmentsKnown || !v.namesKnown || v.assignments[i] < 0) return {""};
+            return {v.names[v.assignments[i]]};
+        case Binding::PresetListAssigned:
+            return {"", 0, v.assignmentTarget >= 0 && v.assignments[v.assignmentTarget] == int(v.firstPreset + i)};
+        case Binding::PresetListAssignments: {
+            if (!v.assignmentsKnown) return {};
+            size_t used = 0;
+            output[0] = 0;
+            for (unsigned j = 0; j < 4; ++j) {
+                if (v.assignments[j] != int(v.firstPreset + i)) continue;
+                used += snprintf(output + used, sizeof(output) - used, "%s%s", used ? " " : "", FootLabels[j]+3);
+            }
+            return {output, 0, used > 0};
+        }
         case Binding::PresetListName: {
             const unsigned n = v.firstPreset + i;
             return {v.namesKnown && v.names && n < 64 && v.names[n][0] ? v.names[n] : "Nome indisponivel"};
@@ -109,9 +147,31 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
             return {output, float(v.firstPreset + i + 1), true};
         case Binding::PresetListSelected: return {"", 0, v.firstPreset + int(i) == v.preset};
         case Binding::ProjectModified: return {"", 0, v.modified};
-        case Binding::TunerNote: return {v.tunerValid ? v.note : "-", 0, v.centered, v.tunerValid};
+        case Binding::TunerNote: return {v.tunerValid ? v.note : "--", 0, v.centered, v.tunerValid};
+        case Binding::TunerState: return {v.tunerValid ? v.centered ? "IN TUNE" : v.cents < 0 ? "FLAT" : "SHARP" : "SEM SINAL", 0, v.centered};
+        case Binding::TunerShows: return {"", 0, bool(v.tunerFlags & (1u << i))};
+        case Binding::TunerMode: return {"", 0, i == v.tunerDisplay};
+        case Binding::TunerPref:
+            switch (i) {
+                case 3: case 4: case 5: case 6: {
+                    static const char* names[] = {"CENTS", "REF", "MUTE/LIVE", "ESTADO"};
+                    snprintf(output, sizeof(output), "%s %s", names[i-3], (v.tunerFlags & (1u << (i-3))) ? "ON" : "OFF");
+                    break;
+                }
+                case 7: snprintf(output, sizeof(output), "Smooth %u", v.tunerSmoothing); break;
+                case 8: snprintf(output, sizeof(output), "Strobe %u", v.tunerSpeed); break;
+                case 9: snprintf(output, sizeof(output), "Visual %.1f ct", v.tunerTolerance); break;
+                case 10: snprintf(output, sizeof(output), "Timeout %u ms", v.tunerTimeout); break;
+                case 11: return {"COR NOTA"};
+                case 12: return {"COR AFINADO"};
+                case 13: return {"COR DESVIO"};
+                case 14: return {v.muted < 0 ? "NANO MUTE --" : v.muted ? "NANO MUTE" : "NANO LIVE"};
+                case 15: if (v.hz > 0) snprintf(output, sizeof(output), "NANO %.0f Hz", v.hz); else return {"NANO REF --"}; break;
+                default: return {};
+            }
+            return {output};
         case Binding::TunerCents:
-            if (!v.tunerValid) return {"SEM SINAL", 0, false, false};
+            if (!v.tunerValid) return {"", 0, false, false};
             snprintf(output, sizeof(output), "%+.1f ct", v.cents);
             return {output, v.cents, v.centered};
         case Binding::TunerFrequency:
@@ -120,13 +180,13 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
             return {output, v.hz, true};
         case Binding::TunerValid: return {v.tunerValid ? "ON" : "OFF", 0, v.tunerValid};
         case Binding::TunerCentered: return {v.tunerValid && v.centered ? "ON" : "OFF", v.cents, v.tunerValid && v.centered, v.tunerValid};
-        case Binding::TunerMuted: return {v.muted < 0 ? "MUTE --" : v.muted ? "MUTE ON" : "MUTE OFF", 0, v.muted > 0};
+        case Binding::TunerMuted: return {v.muted < 0 ? "MUTE --" : v.muted ? "MUTE" : "LIVE", 0, v.muted > 0};
         case Binding::BluetoothConnected: return {v.connected ? "ON" : "OFF", 0, v.connected};
-        case Binding::BluetoothStatus: return {v.connected ? "BLE LIGADO" : v.link, 0, v.connected};
+        case Binding::BluetoothStatus: return {v.connected ? "LIGADO" : "DESLIGADO", 0, v.connected};
         case Binding::BluetoothDeviceName:
             return {bt ? (bt->saved.alias[0] ? bt->saved.alias : bt->saved.name) : ""};
         case Binding::BluetoothHeadline: {
-            if (!bt || !device::stable(bt->saved.identity)) return {"Sem dispositivo associado"};
+            if (!bt || !device::stable(bt->saved.identity)) return {"Nano: prima EXIT + CAPTURE para emparelhar"};
             char address[18];
             device::format(bt->saved.identity, address);
             const char* name = bt->saved.alias[0] ? bt->saved.alias : bt->saved.name[0] ? bt->saved.name : "Nano Cortex";
@@ -172,7 +232,12 @@ Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
         case Binding::EffectParameterValue: return {v.params[i].number ? v.params[i].number : "", v.params[i].position};
         case Binding::EffectParameterPosition: return {"", v.params[i].position};
         case Binding::EffectParameterPresent: return {"", 0, v.params[i].label != nullptr};
-        case Binding::EffectParameterMore: return {"", 0, v.paramCount > 3};
+        case Binding::EffectParameterRotary: return {"",0,v.params[i].label && v.parameterKinds[i] == 0};
+        case Binding::EffectParameterChoice: return {"",0,v.params[i].label && v.parameterKinds[i] != 0};
+        case Binding::EffectParameterBoolean: return {"",0,v.parameterKinds[i] == 2 && v.params[i].position >= 0.5f};
+        case Binding::EffectParameterLabel: return {v.params[i].label ? v.params[i].label : ""};
+        case Binding::EffectParameterMore: return {"", 0, v.paramCount > 6};
+        case Binding::SystemStatus: return {v.message};
         case Binding::ViewHeading: return {v.heading};
         case Binding::ViewMessage: return {v.message};
         case Binding::ViewPendingName: return {v.pendingName};
@@ -202,6 +267,7 @@ struct Visual {
     const char* label;
     const char* additional = "";
     int position = 0;
+    uint16_t secondary = 0;
     bool active = false;
     bool present = true;
     const Asset* art = nullptr;
@@ -238,9 +304,14 @@ Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[11
     if (e.kind == Kind::Meter) {
         visual.present = v.tunerValid;
         visual.position = lroundf((constrain(v.cents, -50.0f, 50.0f) + 50.0f) * max(0, e.rect.w - 12) / 100);
+    } else if (e.kind == Kind::Needle || e.kind == Kind::Arc || e.kind == Kind::Strobe) {
+        visual.present = v.tunerValid && e.binding != Binding::None;
+        visual.active = visual.present && v.centered;
+        visual.position = e.kind == Kind::Strobe ? lroundf(v.strobePhase * 360) :
+            lroundf(constrain(v.visualCents,float(-e.scale),float(e.scale)) * 100 / e.scale);
     } else if (e.kind == Kind::Slider || e.kind == Kind::Progress) {
         visual.position = lroundf(constrain(reading.number, 0.0f, 1.0f) * max(0, e.rect.w - (e.kind == Kind::Slider)));
-    } else if (e.kind == Kind::Knob) {
+    } else if (e.kind == Kind::Knob || e.kind == Kind::RotaryKnob) {
         visual.position = lroundf(constrain(reading.number, 0.0f, 1.0f) * 270);
     } else if (e.kind == Kind::Chain) {
         const auto status = value(Binding::EffectStatus, e.index, v, buffer);
@@ -250,7 +321,9 @@ Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[11
         visual.additional = status.text;
         hasState = false;
     } else if (e.kind == Kind::Presets) {
-        visual.active = test(Binding::PresetListSelected, e.index, v);
+        visual.active = v.assignmentTarget >= 0 ? test(Binding::PresetListAssigned, e.index, v) :
+            test(Binding::PresetListSelected, e.index, v);
+        visual.position = test(Binding::PresetListAssignments, e.index, v) ? 1 : 0;
         visual.label = value(Binding::PresetListName, e.index, v, buffer).text;
         visual.additional = value(Binding::PresetListNumber, e.index, v, extra).text;
         hasState = false;
@@ -276,8 +349,26 @@ Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[11
             break;
         }
     }
-    if (e.footswitch && v.footswitch >= 0) visual.style.color = v.footswitch % 2 ? e.purpleColor : e.yellowColor;
-    if (e.dim && v.slots[e.index].state == State::Off) visual.brightness = 42;
+    if (e.footswitch) {
+        const int switchIndex = e.binding == Binding::PresetNumber ? v.presetSwitchColor : v.footswitch;
+        if (switchIndex >= 0) visual.style.color = switchIndex % 2 ? e.purpleColor : e.yellowColor;
+    }
+    if (e.binding == Binding::TunerNote) visual.style.color = v.centered ?
+        (v.tunerGreen ? v.tunerGreen : overrideColor(0x8672, e.styles[1].color)) :
+        v.tunerNormal ? v.tunerNormal : visual.style.color;
+    if (e.binding == Binding::TunerCents || e.binding == Binding::TunerState)
+        visual.style.color = v.centered ? (v.tunerGreen ? v.tunerGreen : overrideColor(0x8672, e.styles[1].color)) :
+          !v.tunerValid ? Quiet : v.tunerRed ? v.tunerRed : overrideColor(0xb945, e.styles[0].color);
+    if (e.binding == Binding::TunerMuted)
+        visual.style.color = v.muted < 0 ? Quiet : v.muted ? overrideColor(0xb945, 0xb945) : White;
+    if (e.kind == Kind::Needle || e.kind == Kind::Arc || e.kind == Kind::Strobe) {
+        visual.style.color = visual.active ? (v.tunerGreen ? v.tunerGreen : visual.style.color) :
+            v.tunerRed && visual.present ? v.tunerRed : visual.style.color;
+    }
+    if (e.binding == Binding::TunerPref && e.index >= 11 && e.index <= 13)
+        visual.style.color = e.index == 11 ? (v.tunerNormal ? v.tunerNormal : White) :
+            e.index == 12 ? (v.tunerGreen ? v.tunerGreen : 0x8672) : (v.tunerRed ? v.tunerRed : 0xb945);
+    if (e.dim && e.index < 7 && v.slots[e.index].state == State::Off) visual.brightness = 42;
     if (e.binding == Binding::ProjectSaveIcon) {
         if (v.save == SaveState::Saved) visual.style.color = e.successColor;
         if (v.save == SaveState::Error) visual.style.color = e.errorColor;
@@ -337,6 +428,11 @@ void label(Display& d, const char* value, Rect r, uint16_t fg, Font font = Font:
         case Font::Sans12: d.setFreeFont(&FreeSansBold12pt7b); break;
         case Font::Sans18: d.setFreeFont(&FreeSansBold18pt7b); break;
         case Font::Sans24: d.setFreeFont(&FreeSansBold24pt7b); break;
+        case Font::Barlow14: d.setFreeFont(&Barlow14); break;
+        case Font::Barlow18: d.setFreeFont(&Barlow18); break;
+        case Font::Rajdhani32: d.setFreeFont(&Rajdhani32); break;
+        case Font::Rajdhani86: d.setFreeFont(&Rajdhani86); break;
+        case Font::Rajdhani110: d.setFreeFont(&Rajdhani110); break;
         default: d.setTextFont(1); break;
     }
     if (font == Font::Sans18 && size == 2 && strlen(letters) > 3) size = 1;
@@ -427,13 +523,102 @@ void row(Display& d, Rect r, const Element& e, const Visual& v) {
     const int y = r.y + r.h / 2 - 4;
     if (e.kind == Kind::Presets) {
         label(d, v.additional, {int16_t(r.x + 9), int16_t(y + 1), 24, 8}, fg(v.active ? active : quiet), e.font, e.size);
-        label(d, v.label, {int16_t(r.x + 33), int16_t(y + 1), int16_t(r.w - 47), 8}, fg(v.active ? base : quiet), e.font, e.size);
+        label(d, v.label, {int16_t(r.x + 33), int16_t(y + 1), int16_t(r.w - (v.position ? 123 : 47)), 8}, fg(v.active ? base : quiet), e.font, e.size);
     } else {
         const int start = min(62, r.w / 3), end = min(27, r.w / 4);
         label(d, SlotLabels[e.index], {int16_t(r.x + 10), int16_t(y), int16_t(start - 10), 8}, fg(v.active ? active : quiet), e.font, e.size);
         label(d, v.label, {int16_t(r.x + start), int16_t(y), int16_t(r.w - start - end), 8}, fg(v.active ? base : quiet), e.font, e.size);
         if (v.present)
             label(d, v.additional, {int16_t(r.x + r.w - end), int16_t(y), int16_t(end - 7), 8}, fg(v.active ? active : quiet), e.font, e.size, 2);
+    }
+}
+
+template<class Display>
+void tunerShape(Display& d, Rect r, Rect clip, const Element& e, const Visual& v) {
+    const auto rule = overrideColor(Rule, v.style.border);
+    const auto accent = v.style.color;
+    const int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    if (e.kind == Kind::Needle) {
+        const int center = r.y + r.h / 2, pad = max(1, int(e.stroke));
+        const int span = max(0, r.w - pad * 2 - 1);
+        d.drawFastHLine(r.x + pad, center, span + 1, rule);
+        const int segments = e.segments + e.segments % 2;
+        for (int i = 0; i <= segments; ++i) {
+            const int height = i == segments / 2 ? r.h * 3 / 4 : i % 2 ? r.h / 4 : r.h / 2;
+            d.drawFastVLine(r.x + pad + span * i / segments, center - height / 2, max(1,height),
+                            i == segments / 2 && v.active ? accent : rule);
+        }
+        if (e.triangles && r.h >= 15) {
+            const auto ink = v.active ? accent : Quiet;
+            d.fillTriangle(cx-11,r.y+2,cx-3,r.y+2,cx-5,r.y+8,ink);
+            d.fillTriangle(cx+11,r.y+2,cx+3,r.y+2,cx+5,r.y+8,ink);
+        }
+        if (v.present) {
+            const int mark = r.x + pad + (v.position + 100) * span / 200;
+            d.fillRect(mark - e.stroke / 2, r.y + r.h / 5, e.stroke, max(1,r.h * 3 / 5), accent);
+        }
+        return;
+    }
+    const bool rings = e.kind == Kind::Strobe;
+    const int edge = max(2, min(r.w/2 - 4, rings ? r.h/2 - 4 : r.h - 4));
+    const int originY = rings ? cy : r.y + r.h - 1;
+    const int ringsCount = rings ? 2 : 1;
+    const float sweep = rings ? TWO_PI : PI;
+    for (int ring = 0; ring < ringsCount; ++ring) {
+        const int radius = max(1, edge - ring * (e.stroke + 4));
+        const int direction = ring ? -1 : 1;
+        const float offset = rings && v.present ? direction * v.position * DEG_TO_RAD : 0;
+        for (unsigned i = 0; i < e.segments; ++i) {
+            const float angle = sweep * i / e.segments + offset;
+            const float end = angle + sweep * (100 - e.gap) / (100 * e.segments);
+            const float ax = cosf(angle), ay = -sinf(angle), bx = cosf(end), by = -sinf(end);
+            const int x = cx + lroundf(radius*ax), y = originY + lroundf(radius*ay);
+            const int endX = cx + lroundf(radius*bx), endY = originY + lroundf(radius*by);
+            if (max(x,endX) + e.stroke < clip.x || min(x,endX) - e.stroke >= clip.x + clip.w ||
+                max(y,endY) + e.stroke < clip.y || min(y,endY) - e.stroke >= clip.y + clip.h) continue;
+            const uint16_t ink = rings && v.present ? (v.active || (i+ring)%3 != 0 ? accent : rule) : rule;
+            for (unsigned thickness = 0; thickness < e.stroke && thickness < unsigned(radius); ++thickness) {
+                const int rr = radius - thickness;
+                d.drawLine(cx+lroundf(rr*ax), originY+lroundf(rr*ay),
+                           cx+lroundf(rr*bx), originY+lroundf(rr*by), ink);
+            }
+        }
+    }
+    if (!rings && v.present) {
+        const float angle = (100 - v.position) * PI / 200;
+        const int x = cx + lroundf((edge - 4) * cosf(angle)), y = originY - lroundf((edge - 4) * sinf(angle));
+        d.fillCircle(x, y, max(1, int(e.stroke)), accent);
+    }
+}
+
+template<class Display>
+void segmentNote(Display& d, Rect r, const Element& e, const Visual& v) {
+    char text[16];
+    glyphs(v.label, text, sizeof(text));
+    const int h = r.h, w = min(r.w/2-3, h*5/8), t = min(int(e.stroke),h/5);
+    if (w < 4 || h < 8) return;
+    const bool sharp = text[1] == '#';
+    const bool empty = text[0] == '-';
+    const int x = r.x + (r.w - (empty ? w*2+4 : sharp ? w+w/2+5 : w))/2, y = r.y;
+    auto digit = [&](int pos, unsigned mask) {
+        const int middle = y + h/2;
+        if (mask & 1) d.fillRect(pos+t,y,w-2*t,t,v.style.color);
+        if (mask & 2) d.fillRect(pos+w-t,y+t,t,h/2-t,v.style.color);
+        if (mask & 4) d.fillRect(pos+w-t,middle,t,h/2-t,v.style.color);
+        if (mask & 8) d.fillRect(pos+t,y+h-t,w-2*t,t,v.style.color);
+        if (mask & 16) d.fillRect(pos,middle,t,h/2-t,v.style.color);
+        if (mask & 32) d.fillRect(pos,y+t,t,h/2-t,v.style.color);
+        if (mask & 64) d.fillRect(pos+t,middle-t/2,w-2*t,t,v.style.color);
+    };
+    constexpr uint8_t masks[] = {119,124,57,94,121,113,125};
+    if (empty) { digit(x,64); digit(x+w+4,64); }
+    else if (text[0] >= 'A' && text[0] <= 'G') digit(x,masks[text[0]-'A']);
+    if (sharp) {
+        const int sx = x+w+5, top = y+h/6;
+        d.fillRect(sx+4,top,t,h*2/3,v.style.color);
+        d.fillRect(sx+w/2-4-t,top,t,h*2/3,v.style.color);
+        d.fillRect(sx,top+h/5,w/2,t,v.style.color);
+        d.fillRect(sx,top+h*2/5,w/2,t,v.style.color);
     }
 }
 
@@ -461,7 +646,7 @@ void drawElement(Display& d, Rect r, Rect clip, const Element& e, const Visual& 
             box(d, r, overrideColor(Rule, bg), border, e.radius);
             if (v.position > 0) box(d, {r.x, r.y, int16_t(v.position), r.h}, fg, Unset, e.radius);
             break;
-        case Kind::Knob: {
+        case Kind::Knob: case Kind::RotaryKnob: {
             d.fillCircle(cx, cy, radius, overrideColor(DefaultPanel, bg));
             d.drawCircle(cx, cy, radius, overrideColor(Rule, border));
             const float angle = (v.position + 135) * DEG_TO_RAD;
@@ -473,6 +658,14 @@ void drawElement(Display& d, Rect r, Rect clip, const Element& e, const Visual& 
             d.fillCircle(v.active ? r.x + r.w - radius - 1 : r.x + radius, cy, max(0, radius - 2), fg);
             break;
         case Kind::Meter: meter(d, r, v); break;
+        case Kind::Needle: case Kind::Arc: case Kind::Strobe: tunerShape(d, r, clip, e, v); break;
+        case Kind::Digits: segmentNote(d, r, e, v); break;
+        case Kind::ParameterControl:
+            box(d,r,bg,border,3);
+            d.fillTriangle(r.x+5,cy,r.x+10,cy-3,r.x+10,cy+3,fg);
+            d.fillTriangle(r.x+r.w-5,cy,r.x+r.w-10,cy-3,r.x+r.w-10,cy+3,fg);
+            if (v.active) d.fillCircle(cx,cy,3,fg);
+            break;
         case Kind::Chain: case Kind::Presets: row(d, r, e, v); break;
         default: box(d, r, bg, border, e.radius); break;
     }
@@ -494,6 +687,11 @@ void compose(Display& d, Rect screen, const Layout& layout, const View& view, bo
         char value[112], extra[112];
         auto v = describe(e, view, hitFlags[i] & 2, value, extra);
         if (e.binding == Binding::ProjectSaveIcon && e.pulseMs && view.save == SaveState::Dirty) {
+            const float phase = float((uint32_t(pulseBucket) * 50) % e.pulseMs) / e.pulseMs;
+            const auto level = e.pulseMin + lroundf((e.pulseMax - e.pulseMin) * (1 - cosf(TWO_PI * phase)) / 2);
+            v.style.color = blend565(v.style.color, overrideColor(Background, v.style.bg), level);
+        }
+        if (e.binding == Binding::BluetoothScan && e.pulseMs && view.bluetooth && view.bluetooth->scanning) {
             const float phase = float((uint32_t(pulseBucket) * 50) % e.pulseMs) / e.pulseMs;
             const auto level = e.pulseMin + lroundf((e.pulseMax - e.pulseMin) * (1 - cosf(TWO_PI * phase)) / 2);
             v.style.color = blend565(v.style.color, overrideColor(Background, v.style.bg), level);
@@ -552,11 +750,8 @@ void brightness(uint8_t percent) {
 }
 
 void render(const View& v) {
-    const bool animate = v.now - lastPulseFrame >= 50;
-    if (animate) {
-        lastPulseFrame = v.now;
-        pulseBucket = v.now / 50;
-    }
+    const bool animate = v.now / 50 != pulseBucket;
+    if (animate) pulseBucket = v.now / 50;
     const bool newPage = firstFrame || lastPage != v.page;
     if (newPage) {
         memset(valid, 0, sizeof(valid));
@@ -597,10 +792,13 @@ void render(const View& v) {
         // Return regularly to the touch and BLE consumers, even on a full page change.
         if (micros() - started >= 7500) break;
     }
-    if (animate && !newPage && v.save == SaveState::Dirty) {
+    if (animate && !newPage) {
         for (unsigned i = 0; i < layout.count; ++i) {
             const auto& e = layout.elements[i];
-            if (!(hitFlags[i] & 1) || e.binding != Binding::ProjectSaveIcon || !e.pulseMs) continue;
+            if (!(hitFlags[i] & 1) || !e.pulseMs) continue;
+            const bool savePulse = e.binding == Binding::ProjectSaveIcon && v.save == SaveState::Dirty;
+            const bool scanPulse = e.binding == Binding::BluetoothScan && v.bluetooth && v.bluetooth->scanning;
+            if (!savePulse && !scanPulse) continue;
             compose(tft, e.rect, layout, v, false);
         }
     }
@@ -614,6 +812,11 @@ Hit findHit(Page page, Point point, Action only, bool prolonged) {
         for (int i = layout.count - 1; i >= 0; --i) {
             const auto& e = layout.elements[i];
             const auto action = prolonged ? e.longAction : e.action;
+            // Gesture regions (header swipes and preset-list swipes) are queried
+            // explicitly by the gesture handler. They must not shadow taps on
+            // controls placed over the same visual area.
+            if (only != Action::PresetHeaderSwipe && action == Action::PresetHeaderSwipe) continue;
+            if (only != Action::PresetSwipe && action == Action::PresetSwipe) continue;
             if (hitFlags[i] == 3 && action != Action::None && (only == Action::None || action == only)
                 && area(e).contains(point)) return {action, prolonged ? e.longArg : e.arg, e.rect};
         }
