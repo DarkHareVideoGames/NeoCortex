@@ -16,7 +16,7 @@ struct Result {
 bool begin();
 bool send(uint32_t type, const uint8_t* payload, size_t size, Access access, uint16_t token = 0);
 bool read(nano::Event& event);
-bool takeCatalogue(nano::PresetNames& names);
+bool takeCatalogue(nano::Catalogue& names);
 bool result(Result& result);
 bool connected();
 unsigned generation();

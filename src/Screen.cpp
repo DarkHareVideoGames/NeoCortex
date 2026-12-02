@@ -1,25 +1,27 @@
-#include "Panel.h"
+#define NEO_DESIGNER_LAYOUT_DATA
+#include "generated/DesignerLayout.h"
 
 #include <TFT_eSPI.h>
 #include <cstring>
+#include <cmath>
+#include "generated/NeoFonts.h"
 
 namespace panel {
 namespace {
 
+using namespace ui;
 TFT_eSPI tft;
-TFT_eSprite region(&tft);
+TFT_eSprite tile(&tft);
+constexpr int Width = 320, Height = 240, TileWidth = 80, TileHeight = 24;
+constexpr int Columns = Width / TileWidth, Tiles = Columns * (Height / TileHeight);
 constexpr uint16_t rgb(unsigned hex) {
     return ((hex >> 8) & 0xf800) | ((hex >> 5) & 0x07e0) | ((hex >> 3) & 0x001f);
 }
-constexpr uint16_t Background = rgb(0x080808);
-constexpr uint16_t Panel = rgb(0x202020);
-constexpr uint16_t Red = rgb(0xBE2828);
-constexpr uint16_t Quiet = rgb(0x777777);
-constexpr uint16_t Rule = rgb(0x353535);
-constexpr uint16_t White = rgb(0xDEDEDE);
-constexpr uint16_t Green = rgb(0x80CC90);
-constexpr uint16_t Amber = rgb(0xC99547);
-constexpr int Center = 160;
+constexpr uint16_t Background = rgb(0x080808), Quiet = rgb(0x777777);
+constexpr uint16_t White = rgb(0xDEDEDE), Rule = rgb(0x353535);
+constexpr const char* FootLabels[] = {"FS I-A", "FS I-B", "FS II-A", "FS II-B"};
+constexpr uint16_t DefaultPanel = rgb(0x202020);
+constexpr unsigned BacklightChannel = 7;
 
 #if defined(ST7789_DRIVER)
 constexpr char Driver[] = "ST7789";
@@ -27,30 +29,14 @@ constexpr char Driver[] = "ST7789";
 constexpr char Driver[] = "ILI9341_2";
 #endif
 
-
-constexpr unsigned BacklightChannel = 7;
 constexpr const char* SlotLabels[] = {"PRE1", "PRE2", "CAP", "CAB", "POST1", "POST2", "POST3"};
 Page lastPage;
 bool firstFrame = true;
-uint32_t sections[14] = {};
-void text(const char* label, int x, int y, uint8_t datum, uint8_t size,
-          uint16_t color, uint16_t bg = Background) {
-    tft.setTextFont(1);
-    tft.setTextDatum(datum);
-    tft.setTextSize(size);
-    tft.setTextColor(color, bg);
-    tft.drawString(label, x, y);
-}
-
-void displayText(const char* label, int x, int y, uint8_t datum, uint8_t size,
-                 uint16_t color, const GFXfont* font = &FreeSansBold24pt7b) {
-    tft.setFreeFont(font);
-    tft.setTextDatum(datum);
-    tft.setTextSize(size);
-    tft.setTextColor(color);
-    tft.drawString(label, x, y);
-    tft.setTextFont(1);
-}
+uint32_t drawn[Tiles];
+bool valid[Tiles];
+uint8_t nextTile;
+uint8_t hitFlags[MaxLayers];
+uint32_t pulseBucket;
 
 // The display fonts contain ASCII. Preserve common musical symbols and
 // accents in preset names without passing incomplete UTF-8 to the renderer.
@@ -75,331 +61,645 @@ void glyphs(const char* source, char* out, size_t capacity) {
     out[i] = 0;
 }
 
+struct Value {
+    const char* text;
+    float number;
+    bool active;
+    bool present;
 
-uint32_t hash(uint32_t seed, const char* value) {
-    if (value) while (*value) seed = (seed ^ uint8_t(*value++)) * 16777619u;
-    return seed;
-}
+    Value(const char* label = "", float position = 0, bool on = false, bool available = true)
+        : text(label), number(position), active(on), present(available) {}
+};
 
-bool changed(unsigned id, uint32_t signature) {
-    if (!firstFrame && sections[id] == signature) return false;
-    sections[id] = signature;
-    return true;
-}
-
-void fitted(const char* label, Rect r, uint16_t fg, uint16_t bg, uint8_t size = 1) {
-    char display[65];
-    glyphs(label, display, sizeof(display));
-    const unsigned max = r.w / (6 * size);
-    if (max >= 4 && strlen(display) > max) {
-        strcpy(display + max - 3, "...");
-    }
-    text(display, r.x, r.y, TL_DATUM, size, fg, bg);
-}
-
-void button(Rect r, const char* label, bool enabled = true, uint16_t fg = White) {
-    tft.fillRect(r.x, r.y, r.w, r.h, Panel);
-    tft.drawRect(r.x, r.y, r.w, r.h, enabled ? Rule : Background);
-    text(label, r.x + r.w / 2, r.y + r.h / 2, MC_DATUM, 1, enabled ? fg : Quiet, Panel);
-}
-
-void title(const char* label, const View& view) {
-    text(label, 10, 48, TL_DATUM, 1, Quiet);
-    if (view.modified) text("MODIFIED", 310, 48, TR_DATUM, 1, Amber);
-}
-
-void head(const View& view) {
-    if (!changed(0, hash(19 + view.connected + 2 * view.locked, view.link))) return;
-    tft.fillRect(0, 0, 320, 36, Panel);
-    text("NEO", 10, 10, TL_DATUM, 2, Red, Panel);
-    text("CORTEX", 46, 10, TL_DATUM, 2, White, Panel);
-    if (view.locked) text("LOCK", 178, 15, TR_DATUM, 1, Amber, Panel);
-    const char* status = view.connected ? "BLE LIGADO" : view.link;
-    text(status, 295, 15, TR_DATUM, 1, Quiet, Panel);
-    tft.fillCircle(308, 18, 3, view.connected ? Green : Quiet);
-    tft.drawFastHLine(0, 36, 320, Rule);
-}
-
-void footerButtons(const char* a, const char* b, const char* c, const char* d, unsigned enabled = 15) {
-    const char* labels[] = {a,b,c,d};
-    uint32_t signature = enabled + 27;
-    for (auto* label : labels) signature = hash(signature + 1, label);
-    if (!changed(13, signature)) return;
-    for (unsigned i = 0; i < 4; ++i) {
-        if (labels[i][0]) button(footer(i), labels[i], enabled & (1u << i));
-        else tft.fillRect(footer(i).x, 204, 73, 31, Background);
-    }
-}
-
-void slots(const View& view) {
-    for (unsigned i = 0; i < 7; ++i) {
-        const Slot& slot = view.slots[i];
-        if (!changed(3 + i, hash(unsigned(slot.state) + 71, slot.name))) continue;
-        const Rect r = signalSlot(i);
-        const uint16_t fg = slot.state == State::On ? Red : slot.state == State::Off ? Quiet : White;
-        tft.fillRect(r.x, r.y, r.w, r.h, Panel);
-        tft.drawFastHLine(r.x, r.y, r.w, fg);
-        text(SlotLabels[i], r.x + r.w / 2, r.y + 13, MC_DATUM, 1, fg, Panel);
-        const char* state = slot.state == State::Empty ? "VAZIO" : slot.state == State::Unknown ? "?" :
-                            slot.state == State::On ? "ON" : "OFF";
-        text(state, r.x + r.w / 2, r.y + 27, MC_DATUM, 1,
-             slot.state == State::On ? Red : Quiet, Panel);
-    }
-}
-
-void chain(const View& view) {
-    for (unsigned i = 0; i < 7; ++i) {
-        const auto& slot = view.slots[i];
-        if (!changed(3 + i, hash(unsigned(slot.state) + 71, slot.name))) continue;
-        const Rect r = chainRow(i);
-        const bool active = slot.state == State::On;
-        tft.fillRect(r.x, r.y, r.w, r.h, Panel);
-        tft.fillRect(r.x, r.y, 3, r.h, active ? Red : Rule);
-        text(SlotLabels[i], 20, r.y + 5, TL_DATUM, 1, active ? Red : Quiet, Panel);
-        const char* name = slot.state == State::Empty ? "Vazio" :
-                           slot.state == State::Unknown ? "Estado indisponivel" : slot.name;
-        fitted(name, {72, int16_t(r.y + 5), 201, 9}, active ? White : Quiet, Panel);
-        const char* label = active ? "ON" : slot.state == State::Off ? "OFF" : "";
-        text(label, 303, r.y + 5, TR_DATUM, 1, active ? Red : Quiet, Panel);
-    }
-}
-
-void performance(const View& v) {
-    if (changed(1, hash(113 + (v.preset + 1) * 23 + v.bank * 5 + v.modified, v.name))) {
-        tft.fillRect(0, 41, 320, 95, Background);
-        title("PERFORMANCE", v);
-        tft.fillRect(9, 64, 302, 70, Panel);
-        char index[8] = "--", bank[18] = {};
-        if (v.preset >= 0) snprintf(index, sizeof(index), "%02d", v.preset + 1);
-        if (v.bank) snprintf(bank, sizeof(bank), "BANCO CAP %u", v.bank);
-        if (v.name[0]) {
-            char name[65];
-            glyphs(v.name, name, sizeof(name));
-            tft.setFreeFont(&FreeSansBold12pt7b);
-            tft.setTextSize(1);
-            if (tft.textWidth(name) > 255) {
-                size_t len = min(strlen(name) - 1, sizeof(name) - 4);
-                do {
-                    memcpy(name + len, "...", 4);
-                } while (tft.textWidth(name) > 255 && len--);
-            }
-            displayText(name, 19, 92, ML_DATUM, 1, White, &FreeSansBold12pt7b);
-        } else {
-            text(v.preset >= 0 ? "Nome indisponivel" : "A aguardar o preset",
-                 19, 84, TL_DATUM, 1, Quiet, Panel);
+Value value(Binding id, unsigned i, const View& v, char (&output)[112]) {
+    const bool ready = v.connected && !v.locked;
+    const auto* bt = v.bluetooth;
+    const auto* entry = bt && v.firstDevice + i < bt->count ? &bt->found[v.firstDevice + i] : nullptr;
+    switch (id) {
+        case Binding::PresetName: return {v.name};
+        case Binding::PresetFootswitch:
+            return {v.footswitch < 0 ? "" : FootLabels[v.footswitch]};
+        case Binding::ProjectSaveIcon: return {"", 0, v.save != SaveState::Clean};
+        case Binding::ProjectSaveVisible: return {"", 0, v.save != SaveState::Clean};
+        case Binding::ProjectRenameOptions: return {"", 0, v.saveOptions};
+        case Binding::ProjectSaveOptions: return {"", 0, v.save == SaveState::Dirty || v.save == SaveState::Error};
+        case Binding::SelectionName: return {v.choices[i] ? v.choices[i] : ""};
+        case Binding::SelectionAvailable: return {"", 0, v.choices[i] != nullptr};
+        case Binding::EffectCapture: return {v.capture};
+        case Binding::EffectIr: return {v.ir};
+        case Binding::EffectArt: return {v.slots[i].art, 0, v.slots[i].state == State::On};
+        case Binding::EffectCaption: {
+            if (v.slots[i].state == State::Empty || v.slots[i].state == State::Unknown) return {};
+            constexpr const char* families[][2] = {{"gate","GATE"},{"compressor","COMP"},{"overdrive","DRIVE"},{"distortion","DIST"},
+                {"fuzz","FUZZ"},{"boost","BOOST"},{"eq","EQ"},{"chorus","CHORUS"},{"phaser","PHASE"},{"flanger","FLANGE"},
+                {"tremolo","TREM"},{"delay","DELAY"},{"reverb","REVERB"},{"pitch","PITCH"},{"utility","UTIL"},
+                {"wah","WAH"},{"filter","FILTER"},{"doubler","DOUBLE"}};
+            for (const auto& family : families) if (!strcmp(v.slots[i].art,family[0])) return {family[1]};
+            return {""};
         }
-        displayText(index, 302, 97, MR_DATUM, 1, Red);
-        text(bank, 19, 119, TL_DATUM, 1, Quiet, Panel);
+        case Binding::EffectEditorSlot: return {v.editSlot >= 0 ? SlotLabels[v.editSlot] : ""};
+        case Binding::EffectEditorActive: return {"",0,v.editSlot >= 0 && v.slots[v.editSlot].state == State::On};
+        case Binding::EffectEditorFx: return {"",0,v.editSlot >= 0};
+        case Binding::EffectEditorKind: return {"",0,v.editSlot >= 0 &&
+            i == unsigned(v.editSlot == 2 ? 1 : v.editSlot == 3 ? 2 : 0)};
+        case Binding::EffectEditorArt: return {v.editSlot == 2 ? "amp" : v.editSlot == 3 ? "cab" : "generic"};
+        case Binding::PresetNumber:
+            if (v.preset < 0) return {"--"};
+            snprintf(output, sizeof(output), "%02d", v.preset + 1);
+            return {output, float(v.preset + 1), true};
+        case Binding::PresetBank:
+            if (!v.bank) return {};
+            snprintf(output, sizeof(output), "%u", v.bank);
+            return {output, float(v.bank), true};
+        case Binding::PresetKnown: return {"", 0, v.preset >= 0};
+        case Binding::PresetNamed: return {"", 0, v.name[0] != 0};
+        case Binding::PresetReady: return {"", 0, ready && v.preset >= 0};
+        case Binding::FootswitchLabel: return {FootLabels[i]};
+        case Binding::FootswitchTarget: return {v.assignmentTarget < 0 ? "" : FootLabels[v.assignmentTarget]};
+        case Binding::FootswitchMode: return {v.assignmentsKnown ? v.fourPresetMode ? "4-PRESET MODE" : "2-PRESET MODE" : "MODO INDISPONIVEL"};
+        case Binding::FootswitchEnabled: return {"", 0, v.assignmentsKnown && ready && (v.fourPresetMode || i % 2 == 0)};
+        case Binding::FootswitchActive: return {"", 0, v.footswitch == int(i)};
+        case Binding::FootswitchNumber:
+            if (!v.assignmentsKnown || v.assignments[i] < 0) return {"--"};
+            snprintf(output, sizeof(output), "%02d", v.assignments[i] + 1);
+            return {output};
+        case Binding::FootswitchName:
+            if (!v.assignmentsKnown || !v.namesKnown || v.assignments[i] < 0) return {""};
+            return {v.names[v.assignments[i]]};
+        case Binding::PresetListAssigned:
+            return {"", 0, v.assignmentTarget >= 0 && v.assignments[v.assignmentTarget] == int(v.firstPreset + i)};
+        case Binding::PresetListAssignments: {
+            if (!v.assignmentsKnown) return {};
+            size_t used = 0;
+            output[0] = 0;
+            for (unsigned j = 0; j < 4; ++j) {
+                if (v.assignments[j] != int(v.firstPreset + i)) continue;
+                used += snprintf(output + used, sizeof(output) - used, "%s%s", used ? " " : "", FootLabels[j]+3);
+            }
+            return {output, 0, used > 0};
+        }
+        case Binding::PresetListName: {
+            const unsigned n = v.firstPreset + i;
+            return {v.namesKnown && v.names && n < 64 && v.names[n][0] ? v.names[n] : "Nome indisponivel"};
+        }
+        case Binding::PresetListNumber:
+            snprintf(output, sizeof(output), "%02u", v.firstPreset + i + 1);
+            return {output, float(v.firstPreset + i + 1), true};
+        case Binding::PresetListSelected: return {"", 0, v.firstPreset + int(i) == v.preset};
+        case Binding::ProjectModified: return {"", 0, v.modified};
+        case Binding::TunerNote: return {v.tunerValid ? v.note : "--", 0, v.centered, v.tunerValid};
+        case Binding::TunerState: return {v.tunerValid ? v.centered ? "IN TUNE" : v.cents < 0 ? "FLAT" : "SHARP" : "SEM SINAL", 0, v.centered};
+        case Binding::TunerShows: return {"", 0, bool(v.tunerFlags & (1u << i))};
+        case Binding::TunerMode: return {"", 0, i == v.tunerDisplay};
+        case Binding::TunerPref:
+            switch (i) {
+                case 3: case 4: case 5: case 6: {
+                    static const char* names[] = {"CENTS", "REF", "MUTE/LIVE", "ESTADO"};
+                    snprintf(output, sizeof(output), "%s %s", names[i-3], (v.tunerFlags & (1u << (i-3))) ? "ON" : "OFF");
+                    break;
+                }
+                case 7: snprintf(output, sizeof(output), "Smooth %u", v.tunerSmoothing); break;
+                case 8: snprintf(output, sizeof(output), "Strobe %u", v.tunerSpeed); break;
+                case 9: snprintf(output, sizeof(output), "Visual %.1f ct", v.tunerTolerance); break;
+                case 10: snprintf(output, sizeof(output), "Timeout %u ms", v.tunerTimeout); break;
+                case 11: return {"COR NOTA"};
+                case 12: return {"COR AFINADO"};
+                case 13: return {"COR DESVIO"};
+                case 14: return {v.muted < 0 ? "NANO MUTE --" : v.muted ? "NANO MUTE" : "NANO LIVE"};
+                case 15: if (v.hz > 0) snprintf(output, sizeof(output), "NANO %.0f Hz", v.hz); else return {"NANO REF --"}; break;
+                default: return {};
+            }
+            return {output};
+        case Binding::TunerCents:
+            if (!v.tunerValid) return {"", 0, false, false};
+            snprintf(output, sizeof(output), "%+.1f ct", v.cents);
+            return {output, v.cents, v.centered};
+        case Binding::TunerFrequency:
+            if (v.hz <= 0) return {"REF -- Hz", 0, false, false};
+            snprintf(output, sizeof(output), "%.0f Hz", v.hz);
+            return {output, v.hz, true};
+        case Binding::TunerValid: return {v.tunerValid ? "ON" : "OFF", 0, v.tunerValid};
+        case Binding::TunerCentered: return {v.tunerValid && v.centered ? "ON" : "OFF", v.cents, v.tunerValid && v.centered, v.tunerValid};
+        case Binding::TunerMuted: return {v.muted < 0 ? "MUTE --" : v.muted ? "MUTE" : "LIVE", 0, v.muted > 0};
+        case Binding::BluetoothConnected: return {v.connected ? "ON" : "OFF", 0, v.connected};
+        case Binding::BluetoothStatus: return {v.connected ? "LIGADO" : "DESLIGADO", 0, v.connected};
+        case Binding::BluetoothDeviceName:
+            return {bt ? (bt->saved.alias[0] ? bt->saved.alias : bt->saved.name) : ""};
+        case Binding::BluetoothHeadline: {
+            if (!bt || !device::stable(bt->saved.identity)) return {"Nano: prima EXIT + CAPTURE para emparelhar"};
+            char address[18];
+            device::format(bt->saved.identity, address);
+            const char* name = bt->saved.alias[0] ? bt->saved.alias : bt->saved.name[0] ? bt->saved.name : "Nano Cortex";
+            snprintf(output, sizeof(output), "%.24s %s%s", name, address, bt->saved.bonded ? " BOND" : "");
+            return {output};
+        }
+        case Binding::BluetoothMessage: return {v.message[0] ? v.message : bt ? bt->message : ""};
+        case Binding::BluetoothRowName:
+            if (!entry) return {};
+            if (bt->saved.alias[0] && device::sameStable(entry->address, bt->saved.identity)) return {bt->saved.alias};
+            return {entry->name[0] ? entry->name : "Nano Cortex (sem nome)"};
+        case Binding::BluetoothRowMeta: {
+            if (!entry) return {};
+            char address[18];
+            device::format(entry->address, address);
+            snprintf(output, sizeof(output), "%s   %d dBm", address, entry->rssi);
+            return {output};
+        }
+        case Binding::BluetoothRowSelected: return {"", 0, entry && device::sameAdvertised(entry->address, v.selected)};
+        case Binding::BluetoothRowAssociated: return {"", 0, entry && device::sameStable(entry->address, bt->saved.identity)};
+        case Binding::BluetoothRowPresent: return {"", 0, entry != nullptr};
+        case Binding::BluetoothScan: return {bt && bt->scanning ? "A PROCURAR" : "SCAN", 0, bt && !bt->saved.released};
+        case Binding::BluetoothConnectable: return {"", 0, bt && !bt->saved.released && !bt->connected};
+        case Binding::BluetoothDisconnectable: return {"", 0, bt && (bt->connected || bt->scanning)};
+        case Binding::BluetoothAuto: return {bt && bt->saved.autoReconnect ? "AUTO ON" : "AUTO OFF", 0, bt && bt->saved.autoReconnect};
+        case Binding::BluetoothRelease: return {bt && bt->saved.released ? "RESUME BLE" : "RELEASE BLE", 0, bt && bt->saved.released};
+        case Binding::BluetoothSaved: return {"", 0, bt && device::stable(bt->saved.identity)};
+        case Binding::EffectActive: return {v.slots[i].state == State::On ? "ON" : "OFF", 0, v.slots[i].state == State::On};
+        case Binding::EffectOff: return {"", 0, v.slots[i].state == State::Off};
+        case Binding::EffectSlot: return {SlotLabels[i]};
+        case Binding::EffectName:
+            return {v.slots[i].state == State::Empty ? "Vazio" :
+                    v.slots[i].state == State::Unknown ? "Estado indisponivel" :
+                    v.slots[i].name ? v.slots[i].name : ""};
+        case Binding::EffectStatus:
+            switch (v.slots[i].state) {
+                case State::On: return {"ON", 0, true};
+                case State::Off: return {"OFF"};
+                case State::Empty: return {"VAZIO", 0, false, false};
+                default: return {"?", 0, false, false};
+            }
+        case Binding::EffectParameterName: return {v.params[i].label ? v.params[i].label : ""};
+        case Binding::EffectParameterValue: return {v.params[i].number ? v.params[i].number : "", v.params[i].position};
+        case Binding::EffectParameterPosition: return {"", v.params[i].position};
+        case Binding::EffectParameterPresent: return {"", 0, v.params[i].label != nullptr};
+        case Binding::EffectParameterRotary: return {"",0,v.params[i].label && v.parameterKinds[i] == 0};
+        case Binding::EffectParameterChoice: return {"",0,v.params[i].label && v.parameterKinds[i] != 0};
+        case Binding::EffectParameterBoolean: return {"",0,v.parameterKinds[i] == 2 && v.params[i].position >= 0.5f};
+        case Binding::EffectParameterLabel: return {v.params[i].label ? v.params[i].label : ""};
+        case Binding::EffectParameterMore: return {"", 0, v.paramCount > 6};
+        case Binding::SystemStatus: return {v.message};
+        case Binding::ViewHeading: return {v.heading};
+        case Binding::ViewMessage: return {v.message};
+        case Binding::ViewPendingName: return {v.pendingName};
+        case Binding::ViewConfirmTitle: return {v.confirmTitle};
+        case Binding::ViewLocked: return {v.locked ? "STAGE LOCK ON" : "STAGE LOCK OFF", 0, v.locked};
+        case Binding::ViewUnlocked: return {"", 0, ready};
+        case Binding::ViewBrightness: return {"", v.brightness / 100.0f};
+        case Binding::ViewCalibrationStep: return {"", 0, v.calibrationStep == i};
+        default: return {};
     }
-    slots(v);
-    footerButtons("PREV", "NEXT", "EDIT", "TUNER",
-                  4 | (v.connected && !v.locked && v.preset >= 0 ? 3 : 0) | (v.connected && !v.locked ? 8 : 0));
+}
+
+bool test(Binding binding, unsigned index, const View& view) {
+    char scratch[112];
+    return value(binding, index, view, scratch).active;
+}
+
+Rect area(const Element& e) { return e.touch.w > 0 ? e.touch : e.rect; }
+
+bool visible(const Element& e, const View& v) {
+    return (e.condition == Binding::None || test(e.condition, e.index, v)) &&
+           (e.unless == Binding::None || !test(e.unless, e.index, v));
+}
+
+struct Visual {
+    Element::Style style;
+    const char* label;
+    const char* additional = "";
+    int position = 0;
+    uint16_t secondary = 0;
+    bool active = false;
+    bool present = true;
+    const Asset* art = nullptr;
+    uint8_t brightness = 100;
+
+    Visual(Element::Style colors, const char* text) : style(colors), label(text) {}
+};
+
+uint32_t overrideColor(uint32_t base, uint32_t alternate) { return alternate == Unset ? base : alternate; }
+
+uint16_t blend565(uint16_t foreground, uint16_t background, unsigned percent) {
+    auto channel = [&](unsigned shift, unsigned mask) {
+        const unsigned fg = (foreground >> shift) & mask, bg = (background >> shift) & mask;
+        return ((fg * percent + bg * (100 - percent) + 50) / 100) << shift;
+    };
+    return channel(11, 31) | channel(5, 63) | channel(0, 31);
+}
+
+Visual describe(const Element& e, const View& v, bool enabled, char (&buffer)[112], char (&extra)[112]) {
+    const auto reading = value(e.binding, e.index, v, buffer);
+    Visual visual{e.styles[0], e.binding != Binding::None && reading.text[0] ? reading.text : e.text};
+    if (visual.style.color == Unset) visual.style.color = White;
+    if (e.kind == Kind::Button) {
+        if (visual.style.bg == Unset) visual.style.bg = DefaultPanel;
+        if (visual.style.border == Unset) visual.style.border = Rule;
+    }
+    visual.active = e.tint != Binding::None ? test(e.tint, e.index, v) : reading.active;
+    visual.present = reading.present;
+    bool hasState = e.tint != Binding::None || e.binding != Binding::None || e.enabled != Binding::None;
+    if (e.binding == Binding::TunerCentered || e.tint == Binding::TunerCentered) {
+        visual.active = v.tunerValid && v.centered;
+        hasState = !v.tunerValid || visual.active;
+    }
+    if (e.kind == Kind::Meter) {
+        visual.present = v.tunerValid;
+        visual.position = lroundf((constrain(v.cents, -50.0f, 50.0f) + 50.0f) * max(0, e.rect.w - 12) / 100);
+    } else if (e.kind == Kind::Needle || e.kind == Kind::Arc || e.kind == Kind::Strobe) {
+        visual.present = v.tunerValid && e.binding != Binding::None;
+        visual.active = visual.present && v.centered;
+        visual.position = e.kind == Kind::Strobe ? lroundf(v.strobePhase * 360) :
+            lroundf(constrain(v.visualCents,float(-e.scale),float(e.scale)) * 100 / e.scale);
+    } else if (e.kind == Kind::Slider || e.kind == Kind::Progress) {
+        visual.position = lroundf(constrain(reading.number, 0.0f, 1.0f) * max(0, e.rect.w - (e.kind == Kind::Slider)));
+    } else if (e.kind == Kind::Knob || e.kind == Kind::RotaryKnob) {
+        visual.position = lroundf(constrain(reading.number, 0.0f, 1.0f) * 270);
+    } else if (e.kind == Kind::Chain) {
+        const auto status = value(Binding::EffectStatus, e.index, v, buffer);
+        visual.active = status.active;
+        visual.present = status.present;
+        visual.label = value(Binding::EffectName, e.index, v, buffer).text;
+        visual.additional = status.text;
+        hasState = false;
+    } else if (e.kind == Kind::Presets) {
+        visual.active = v.assignmentTarget >= 0 ? test(Binding::PresetListAssigned, e.index, v) :
+            test(Binding::PresetListSelected, e.index, v);
+        visual.position = test(Binding::PresetListAssignments, e.index, v) ? 1 : 0;
+        visual.label = value(Binding::PresetListName, e.index, v, buffer).text;
+        visual.additional = value(Binding::PresetListNumber, e.index, v, extra).text;
+        hasState = false;
+    }
+    auto apply = [&](const Element::Style& style) {
+        visual.style.color = overrideColor(visual.style.color, style.color);
+        visual.style.bg = overrideColor(visual.style.bg, style.bg);
+        visual.style.border = overrideColor(visual.style.border, style.border);
+    };
+    if (!enabled) {
+        if (e.kind == Kind::Button) {
+            visual.style.color = Quiet;
+            visual.style.border = Background;
+        }
+        apply(e.styles[2]);
+    } else if (hasState) {
+        apply(e.styles[visual.active ? 1 : 2]);
+    }
+    visual.art = e.asset;
+    for (unsigned i = 0; i < e.variantCount; ++i) {
+        if (!strcmp(e.variants[i].key, reading.text)) {
+            visual.art = e.variants[i].asset;
+            break;
+        }
+    }
+    if (e.footswitch) {
+        const int switchIndex = e.binding == Binding::PresetNumber ? v.presetSwitchColor : v.footswitch;
+        if (switchIndex >= 0) visual.style.color = switchIndex % 2 ? e.purpleColor : e.yellowColor;
+    }
+    if (e.binding == Binding::TunerNote) visual.style.color = v.centered ?
+        (v.tunerGreen ? v.tunerGreen : overrideColor(0x8672, e.styles[1].color)) :
+        v.tunerNormal ? v.tunerNormal : visual.style.color;
+    if (e.binding == Binding::TunerCents || e.binding == Binding::TunerState)
+        visual.style.color = v.centered ? (v.tunerGreen ? v.tunerGreen : overrideColor(0x8672, e.styles[1].color)) :
+          !v.tunerValid ? Quiet : v.tunerRed ? v.tunerRed : overrideColor(0xb945, e.styles[0].color);
+    if (e.binding == Binding::TunerMuted)
+        visual.style.color = v.muted < 0 ? Quiet : v.muted ? overrideColor(0xb945, 0xb945) : White;
+    if (e.kind == Kind::Needle || e.kind == Kind::Arc || e.kind == Kind::Strobe) {
+        visual.style.color = visual.active ? (v.tunerGreen ? v.tunerGreen : visual.style.color) :
+            v.tunerRed && visual.present ? v.tunerRed : visual.style.color;
+    }
+    if (e.binding == Binding::TunerPref && e.index >= 11 && e.index <= 13)
+        visual.style.color = e.index == 11 ? (v.tunerNormal ? v.tunerNormal : White) :
+            e.index == 12 ? (v.tunerGreen ? v.tunerGreen : 0x8672) : (v.tunerRed ? v.tunerRed : 0xb945);
+    if (e.dim && e.index < 7 && v.slots[e.index].state == State::Off) visual.brightness = 42;
+    if (e.binding == Binding::ProjectSaveIcon) {
+        if (v.save == SaveState::Saved) visual.style.color = e.successColor;
+        if (v.save == SaveState::Error) visual.style.color = e.errorColor;
+    }
+    const auto touch = area(e);
+    if (enabled && (e.action != Action::None || e.longAction != Action::None) && v.touching && touch.contains(v.touchStart) && touch.contains(v.touchNow)) {
+        apply(e.styles[3]);
+    }
+    return visual;
+}
+
+uint32_t mix(uint32_t hash, uint32_t value) { return (hash ^ value) * 16777619u; }
+
+uint32_t hashString(uint32_t hash, const char* text) {
+    while (*text) hash = mix(hash, uint8_t(*text++));
+    return mix(hash, 0);
+}
+
+uint32_t signature(unsigned i, const Visual& v) {
+    uint32_t hash = mix(2166136261u, i);
+    hash = mix(hash, v.style.color);
+    hash = mix(hash, v.style.bg);
+    hash = mix(hash, v.style.border);
+    hash = mix(hash, v.active | (v.present << 1));
+    hash = mix(hash, reinterpret_cast<uintptr_t>(v.art));
+    hash = mix(hash, v.brightness);
+    return hashString(hashString(mix(hash, v.position), v.label), v.additional);
+}
+
+bool overlap(Rect a, Rect b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+int rounded(Rect r, unsigned radius) { return min(int(radius), min(r.w, r.h) / 2); }
+
+// The same primitives target the sprite or a clipped TFT viewport when the
+// small allocation is unavailable.
+template<class Display>
+void box(Display& d, Rect r, uint32_t bg, uint32_t border, unsigned radius) {
+    if (bg != Unset) {
+        if (radius) d.fillRoundRect(r.x, r.y, r.w, r.h, rounded(r, radius), bg);
+        else d.fillRect(r.x, r.y, r.w, r.h, bg);
+    }
+    if (border != Unset) {
+        if (radius) d.drawRoundRect(r.x, r.y, r.w, r.h, rounded(r, radius), border);
+        else d.drawRect(r.x, r.y, r.w, r.h, border);
+    }
 }
 
 template<class Display>
-void paintMeter(Display& display, int x, int y, int marker, uint16_t fg) {
-    display.fillRect(x, y, 292, 37, Background);
-    display.drawFastHLine(x + 6, y + 25, 281, Rule);
+void label(Display& d, const char* value, Rect r, uint16_t fg, Font font = Font::Classic,
+           uint8_t size = 1, uint8_t align = 0, uint8_t valign = 0) {
+    if (!value[0] || r.w < 1 || r.h < 1) return;
+    char letters[132];
+    glyphs(value, letters, sizeof(letters));
+    switch (font) {
+        case Font::Sans12: d.setFreeFont(&FreeSansBold12pt7b); break;
+        case Font::Sans18: d.setFreeFont(&FreeSansBold18pt7b); break;
+        case Font::Sans24: d.setFreeFont(&FreeSansBold24pt7b); break;
+        case Font::Barlow14: d.setFreeFont(&Barlow14); break;
+        case Font::Barlow18: d.setFreeFont(&Barlow18); break;
+        case Font::Rajdhani32: d.setFreeFont(&Rajdhani32); break;
+        case Font::Rajdhani86: d.setFreeFont(&Rajdhani86); break;
+        case Font::Rajdhani110: d.setFreeFont(&Rajdhani110); break;
+        default: d.setTextFont(1); break;
+    }
+    if (font == Font::Sans18 && size == 2 && strlen(letters) > 3) size = 1;
+    d.setTextSize(size);
+    if (d.textWidth(letters) > r.w) {
+        size_t length = strlen(letters);
+        // Keep the advertised width even for a box narrower than the ellipsis.
+        do {
+            if (!length) { letters[0] = 0; break; }
+            letters[--length] = 0;
+            if (length + 4 <= sizeof(letters)) memcpy(letters + length, "...", 4);
+        } while (d.textWidth(letters) > r.w);
+    }
+    d.setTextDatum(valign * 3 + align);
+    d.setTextColor(fg);
+    const int x = r.x + (align == 1 ? r.w / 2 : align == 2 ? r.w : 0);
+    const int y = r.y + (valign == 1 ? r.h / 2 : valign == 2 ? r.h : 0);
+    d.drawString(letters, x, y);
+}
+
+template<class Display>
+void asset(Display& d, const Asset& a, Rect r, Rect clip, uint8_t brightness, int tint) {
+    const unsigned left = max(0, int(clip.x) - r.x), right = min(int(r.w), clip.x + clip.w - r.x);
+    const unsigned top = max(0, int(clip.y) - r.y), bottom = min(int(r.h), clip.y + clip.h - r.y);
+    for (unsigned y = top; y < bottom; ++y) {
+        // One run at a time for flat areas. Pixel data is read directly from flash.
+        unsigned start = left;
+        int previous = -1;
+        for (unsigned x = left; x <= right; ++x) {
+            int color = -1;
+            const unsigned i = y * a.w + x;
+            if (x != right && (!a.mask || (pgm_read_byte(a.mask + i / 8) & (0x80u >> (i % 8))))) {
+                if (a.bits == 16) {
+                    const auto* bytes = a.pixels + i * 2;
+                    color = pgm_read_byte(bytes) | (pgm_read_byte(bytes + 1) << 8);
+                } else {
+                    const unsigned n = 8 / a.bits;
+                    const unsigned index = (pgm_read_byte(a.pixels + i / n) >> ((n - 1 - i % n) * a.bits))
+                                         & ((1u << a.bits) - 1);
+                    color = pgm_read_word(a.palette + index);
+                }
+                if (a.colorKey && color == a.key) color = -1;
+                if (color >= 0 && tint >= 0) color = color == 0 ? -1 : tint;
+                if (color >= 0 && brightness != 100) color = blend565(color, Background, brightness);
+            }
+            if (color == previous) continue;
+            if (previous >= 0) d.drawFastHLine(r.x + start, r.y + y, x - start, previous);
+            start = x;
+            previous = color;
+        }
+    }
+}
+
+template<class Display>
+void meter(Display& d, Rect r, const Visual& v) {
+    if (v.style.bg != Unset) box(d, r, v.style.bg, Unset, 0);
+    const int left = r.x + min(6, r.w / 2);
+    const int span = max(0, r.w - 12);
+    const int mid = r.y + r.h * 25 / 37;
+    const uint16_t rule = overrideColor(Rule, v.style.border);
+    d.drawFastHLine(left, mid, span + 1, rule);
     for (int i = 0; i <= 10; ++i) {
-        const int tick = i == 5 ? 13 : (i % 5 == 0 ? 9 : 5);
-        display.drawFastVLine(x + 6 + i * 28, y + 25 - tick / 2, tick, i == 5 ? Quiet : Rule);
+        const int length = max(1, r.h * (i == 5 ? 13 : i % 5 == 0 ? 9 : 5) / 37);
+        d.drawFastVLine(left + span * i / 10, mid - length / 2, length, i == 5 ? Quiet : rule);
     }
-    if (marker) {
-        const int m = x + marker - 14;
-        display.fillTriangle(m - 5, y + 4, m + 5, y + 4, m, y + 12, fg);
-        display.drawFastVLine(m, y + 14, 21, fg);
+    if (!v.present) return;
+    const int marker = left + v.position;
+    const int tip = r.y + r.h * 12 / 37, top = r.y + r.h * 4 / 37;
+    d.fillTriangle(marker - 5, top, marker + 5, top, marker, tip, v.style.color);
+    d.drawFastVLine(marker, tip + 2, r.h * 21 / 37, v.style.color);
+}
+
+template<class Display>
+void row(Display& d, Rect r, const Element& e, const Visual& v) {
+    const auto base = v.style.color;
+    const auto active = overrideColor(base, e.styles[1].color);
+    const auto quiet = overrideColor(Quiet, e.styles[2].color);
+    auto fg = [&](uint32_t fgColor) { return v.style.color == e.styles[3].color ? v.style.color : fgColor; };
+    box(d, r, v.style.bg, Unset, e.radius);
+    if (e.kind == Kind::Chain && e.compact) {
+        const auto color = v.active ? active : v.present ? quiet : base;
+        d.drawFastHLine(r.x, r.y, r.w, fg(color));
+        label(d, SlotLabels[e.index], {r.x, int16_t(r.y + r.h * 13 / 40 - 4), r.w, 8}, fg(color), e.font, e.size, 1, 1);
+        label(d, v.additional, {r.x, int16_t(r.y + r.h * 27 / 40 - 4), r.w, 8}, fg(v.active ? active : quiet), e.font, e.size, 1, 1);
+        return;
+    }
+    d.fillRect(r.x, r.y, min(3, int(r.w)), r.h, fg(v.active ? active : overrideColor(Rule, v.style.border)));
+    const int y = r.y + r.h / 2 - 4;
+    if (e.kind == Kind::Presets) {
+        label(d, v.additional, {int16_t(r.x + 9), int16_t(y + 1), 24, 8}, fg(v.active ? active : quiet), e.font, e.size);
+        label(d, v.label, {int16_t(r.x + 33), int16_t(y + 1), int16_t(r.w - (v.position ? 123 : 47)), 8}, fg(v.active ? base : quiet), e.font, e.size);
+    } else {
+        const int start = min(62, r.w / 3), end = min(27, r.w / 4);
+        label(d, SlotLabels[e.index], {int16_t(r.x + 10), int16_t(y), int16_t(start - 10), 8}, fg(v.active ? active : quiet), e.font, e.size);
+        label(d, v.label, {int16_t(r.x + start), int16_t(y), int16_t(r.w - start - end), 8}, fg(v.active ? base : quiet), e.font, e.size);
+        if (v.present)
+            label(d, v.additional, {int16_t(r.x + r.w - end), int16_t(y), int16_t(end - 7), 8}, fg(v.active ? active : quiet), e.font, e.size, 2);
     }
 }
 
-void tuner(const View& v) {
-    if (firstFrame) {
-        title("AFINADOR", v);
-        text("-50", 20, 187, TL_DATUM, 1, Quiet);
-        text("0", 160, 187, TC_DATUM, 1, Quiet);
-        text("+50", 300, 187, TR_DATUM, 1, Quiet);
+template<class Display>
+void tunerShape(Display& d, Rect r, Rect clip, const Element& e, const Visual& v) {
+    const auto rule = overrideColor(Rule, v.style.border);
+    const auto accent = v.style.color;
+    const int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    if (e.kind == Kind::Needle) {
+        const int center = r.y + r.h / 2, pad = max(1, int(e.stroke));
+        const int span = max(0, r.w - pad * 2 - 1);
+        d.drawFastHLine(r.x + pad, center, span + 1, rule);
+        const int segments = e.segments + e.segments % 2;
+        for (int i = 0; i <= segments; ++i) {
+            const int height = i == segments / 2 ? r.h * 3 / 4 : i % 2 ? r.h / 4 : r.h / 2;
+            d.drawFastVLine(r.x + pad + span * i / segments, center - height / 2, max(1,height),
+                            i == segments / 2 && v.active ? accent : rule);
+        }
+        if (e.triangles && r.h >= 15) {
+            const auto ink = v.active ? accent : Quiet;
+            d.fillTriangle(cx-11,r.y+2,cx-3,r.y+2,cx-5,r.y+8,ink);
+            d.fillTriangle(cx+11,r.y+2,cx+3,r.y+2,cx+5,r.y+8,ink);
+        }
+        if (v.present) {
+            const int mark = r.x + pad + (v.position + 100) * span / 200;
+            d.fillRect(mark - e.stroke / 2, r.y + r.h / 5, e.stroke, max(1,r.h * 3 / 5), accent);
+        }
+        return;
     }
-    const uint16_t fg = !v.tunerValid ? Quiet : v.centered ? Green : Red;
-    const char* note = v.tunerValid ? v.note : "-";
-    if (changed(1, hash(fg, note))) {
-        char label[16];
-        glyphs(note, label, sizeof(label));
-        // Compose this small region off screen to avoid erasing the note between frames.
-        if (region.getPointer()) {
-            region.fillSprite(Background);
-            region.setFreeFont(&FreeSansBold18pt7b);
-            region.setTextSize(strlen(label) <= 3 ? 2 : 1);
-            region.setTextDatum(MC_DATUM);
-            region.setTextColor(fg);
-            region.drawString(label, 110, 31);
-            region.pushSprite(50, 57, 0, 0, 220, 64);
-        } else {
-            tft.fillRect(50, 57, 220, 64, Background);
-            displayText(label, 160, 88, MC_DATUM, 2, fg, &FreeSansBold18pt7b);
+    const bool rings = e.kind == Kind::Strobe;
+    const int edge = max(2, min(r.w/2 - 4, rings ? r.h/2 - 4 : r.h - 4));
+    const int originY = rings ? cy : r.y + r.h - 1;
+    const int ringsCount = rings ? 2 : 1;
+    const float sweep = rings ? TWO_PI : PI;
+    for (int ring = 0; ring < ringsCount; ++ring) {
+        const int radius = max(1, edge - ring * (e.stroke + 4));
+        const int direction = ring ? -1 : 1;
+        const float offset = rings && v.present ? direction * v.position * DEG_TO_RAD : 0;
+        for (unsigned i = 0; i < e.segments; ++i) {
+            const float angle = sweep * i / e.segments + offset;
+            const float end = angle + sweep * (100 - e.gap) / (100 * e.segments);
+            const float ax = cosf(angle), ay = -sinf(angle), bx = cosf(end), by = -sinf(end);
+            const int x = cx + lroundf(radius*ax), y = originY + lroundf(radius*ay);
+            const int endX = cx + lroundf(radius*bx), endY = originY + lroundf(radius*by);
+            if (max(x,endX) + e.stroke < clip.x || min(x,endX) - e.stroke >= clip.x + clip.w ||
+                max(y,endY) + e.stroke < clip.y || min(y,endY) - e.stroke >= clip.y + clip.h) continue;
+            const uint16_t ink = rings && v.present ? (v.active || (i+ring)%3 != 0 ? accent : rule) : rule;
+            for (unsigned thickness = 0; thickness < e.stroke && thickness < unsigned(radius); ++thickness) {
+                const int rr = radius - thickness;
+                d.drawLine(cx+lroundf(rr*ax), originY+lroundf(rr*ay),
+                           cx+lroundf(rr*bx), originY+lroundf(rr*by), ink);
+            }
         }
     }
-    char cents[24] = "SEM SINAL";
-    if (v.tunerValid) snprintf(cents, sizeof(cents), "%+.1f ct", v.cents);
-    if (changed(2, hash(fg, cents))) {
-        tft.fillRect(46, 123, 228, 17, Background);
-        text(cents, 160, 132, MC_DATUM, 2, fg);
+    if (!rings && v.present) {
+        const float angle = (100 - v.position) * PI / 200;
+        const int x = cx + lroundf((edge - 4) * cosf(angle)), y = originY - lroundf((edge - 4) * sinf(angle));
+        d.fillCircle(x, y, max(1, int(e.stroke)), accent);
     }
-    const int marker = v.tunerValid ? 20 + lroundf((constrain(v.cents, -50.0f, 50.0f) + 50) * 2.8f) : 0;
-    if (changed(3, (fg << 9) | marker)) {
-        if (region.getPointer()) {
-            paintMeter(region, 0, 0, marker, fg);
-            region.pushSprite(14, 147, 0, 0, 292, 37);
-        } else paintMeter(tft, 14, 147, marker, fg);
-    }
-    char hz[24] = "REF -- Hz", mute[20] = "MUTE --";
-    if (v.hz > 0) snprintf(hz, sizeof(hz), "%.0f Hz", v.hz);
-    if (v.muted >= 0) snprintf(mute, sizeof(mute), "MUTE %s", v.muted ? "ON" : "OFF");
-    footerButtons("EXIT", hz, mute, "", v.connected && !v.locked ? 7 : 0);
 }
 
-void browser(const View& v) {
-    if (firstFrame) title("PRESET BROWSER", v);
-    for (unsigned row = 0; row < 5; ++row) {
-        const unsigned index = v.firstPreset + row;
-        const Rect r = listRow(row);
-        const bool active = int(index) == v.preset;
-        const char* name = v.namesKnown && v.names[index][0] ? v.names[index] : "Nome indisponivel";
-        if (!changed(row + 2, hash(index * 17 + active, name))) continue;
-        tft.fillRect(r.x, r.y, r.w, r.h, Panel);
-        tft.fillRect(r.x, r.y, 3, r.h, active ? Red : Rule);
-        char number[5];
-        snprintf(number, sizeof(number), "%02u", index + 1);
-        text(number, 19, r.y + 9, TL_DATUM, 1, active ? Red : Quiet, Panel);
-        fitted(name, {43, int16_t(r.y + 9), 253, 10}, active ? White : Quiet, Panel);
+template<class Display>
+void segmentNote(Display& d, Rect r, const Element& e, const Visual& v) {
+    char text[16];
+    glyphs(v.label, text, sizeof(text));
+    const int h = r.h, w = min(r.w/2-3, h*5/8), t = min(int(e.stroke),h/5);
+    if (w < 4 || h < 8) return;
+    const bool sharp = text[1] == '#';
+    const bool empty = text[0] == '-';
+    const int x = r.x + (r.w - (empty ? w*2+4 : sharp ? w+w/2+5 : w))/2, y = r.y;
+    auto digit = [&](int pos, unsigned mask) {
+        const int middle = y + h/2;
+        if (mask & 1) d.fillRect(pos+t,y,w-2*t,t,v.style.color);
+        if (mask & 2) d.fillRect(pos+w-t,y+t,t,h/2-t,v.style.color);
+        if (mask & 4) d.fillRect(pos+w-t,middle,t,h/2-t,v.style.color);
+        if (mask & 8) d.fillRect(pos+t,y+h-t,w-2*t,t,v.style.color);
+        if (mask & 16) d.fillRect(pos,middle,t,h/2-t,v.style.color);
+        if (mask & 32) d.fillRect(pos,y+t,t,h/2-t,v.style.color);
+        if (mask & 64) d.fillRect(pos+t,middle-t/2,w-2*t,t,v.style.color);
+    };
+    constexpr uint8_t masks[] = {119,124,57,94,121,113,125};
+    if (empty) { digit(x,64); digit(x+w+4,64); }
+    else if (text[0] >= 'A' && text[0] <= 'G') digit(x,masks[text[0]-'A']);
+    if (sharp) {
+        const int sx = x+w+5, top = y+h/6;
+        d.fillRect(sx+4,top,t,h*2/3,v.style.color);
+        d.fillRect(sx+w/2-4-t,top,t,h*2/3,v.style.color);
+        d.fillRect(sx,top+h/5,w/2,t,v.style.color);
+        d.fillRect(sx,top+h*2/5,w/2,t,v.style.color);
     }
-    footerButtons("BACK", "UP", "DOWN", "", 7);
 }
 
-void parameters(const View& v) {
-    if (changed(1, hash(22 + v.modified, v.heading))) {
-        tft.fillRect(0, 41, 320, 50, Background);
-        title("PARAMETER EDITOR", v);
-        fitted(v.heading, {10, 67, 300, 18}, White, Background, 2);
-    }
-    for (unsigned i = 0; i < 3; ++i) {
-        const Parameter& p = v.params[i];
-        const int length = lroundf(constrain(p.position, 0.0f, 1.0f) * 289);
-        if (!changed(i + 2, hash(hash(23 + length, p.label), p.number))) continue;
-        const int y = 93 + 35 * i;
-        tft.fillRect(10, y, 300, 33, Panel);
-        if (!p.label) continue;
-        fitted(p.label, {15, int16_t(y + 4), 194, 13}, White, Panel);
-        text(p.number, 303, y + 4, TR_DATUM, 1, White, Panel);
-        tft.fillRect(15, y + 19, 290, 7, Rule);
-        if (length) tft.fillRect(15, y + 19, length, 7, Red);
-    }
-    footerButtons("BACK", "CANCEL", v.paramCount > 3 ? "MORE" : "", "SAVE",
-                  1 | (v.connected && !v.locked ? 10 : 0) | (v.paramCount > 3 ? 4 : 0));
-}
-
-void settings(const View& v) {
-    if (changed(1, hash(8 + 256 * v.locked, v.message))) {
-        tft.fillRect(0, 41, 320, 157, Background);
-        title("SETTINGS", v);
-        button({10, 67, 146, 34}, "BLUETOOTH");
-        button({164, 67, 146, 34}, v.locked ? "STAGE LOCK ON" : "STAGE LOCK OFF", true,
-               v.locked ? Amber : White);
-        button({10, 108, 146, 34}, "TOUCH CAL");
-        button({164, 108, 146, 34}, "BLE DIAG");
-        text("BRILHO", 10, 155, TL_DATUM, 1, Quiet);
-        fitted(v.message[0] ? v.message : "NeoCortex v0.2", {10, 180, 300, 12}, White, Background);
-        tft.fillRect(72, 152, 231, 13, Rule);
-        tft.fillRect(72, 152, 231 * v.brightness / 100, 13, Red);
-    } else if (changed(2, v.brightness)) {
-        tft.fillRect(72, 152, 231, 13, Rule);
-        tft.fillRect(72, 152, 231 * v.brightness / 100, 13, Red);
-    }
-    footerButtons("BACK", "", "", "");
-}
-
-void bluetooth(const View& v) {
-    if (!v.bluetooth) return;
-    const auto& bt = *v.bluetooth;
-    const bool saved = device::stable(bt.saved.identity);
-    const char* message = v.message[0] ? v.message : bt.message;
-    uint32_t headingSignature = hash(15 + bt.connected + 2 * bt.saved.bonded + 4 * saved, message);
-    headingSignature = hash(headingSignature, bt.saved.alias[0] ? bt.saved.alias : bt.saved.name);
-    if (changed(1, headingSignature)) {
-        tft.fillRect(0, 40, 320, 42, Background);
-        title("BLUETOOTH", v);
-        char identity[18];
-        device::format(bt.saved.identity, identity);
-        char headline[65];
-        const char* name = bt.saved.alias[0] ? bt.saved.alias : bt.saved.name[0] ? bt.saved.name : "Nano Cortex";
-        if (saved) {
-            snprintf(headline, sizeof(headline), "%.24s %s%s", name, identity, bt.saved.bonded ? " BOND" : "");
-        } else strlcpy(headline, "Sem dispositivo associado", sizeof(headline));
-        fitted(headline, {10, 58, 300, 9}, bt.connected ? Green : White, Background);
-        fitted(message, {10, 70, 300, 9}, Quiet, Background);
-    }
-    for (unsigned row = 0; row < 3; ++row) {
-        const unsigned index = v.firstDevice + row;
-        const Rect r = deviceRow(row);
-        if (index >= bt.count) {
-            if (changed(2 + row, 0)) tft.fillRect(r.x, r.y, r.w, r.h, Background);
-            continue;
+template<class Display>
+void drawElement(Display& d, Rect r, Rect clip, const Element& e, const Visual& v) {
+    const auto fg = v.style.color, bg = v.style.bg, border = v.style.border;
+    const int radius = (min(r.w, r.h) - 1) / 2;
+    const int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    switch (e.kind) {
+        case Kind::Image: case Kind::Icon:
+            box(d, r, bg, Unset, e.radius);
+            if (v.art) asset(d, *v.art, r, clip, v.brightness, e.maskTint ? int(fg) : -1);
+            box(d, r, Unset, border, e.radius);
+            break;
+        case Kind::Text: case Kind::Dynamic: case Kind::Button:
+            box(d, r, bg, border, e.radius);
+            label(d, v.label, r, fg, e.font, e.size, e.align, e.valign);
+            break;
+        case Kind::Circle: case Kind::Led:
+            d.fillCircle(cx, cy, radius, overrideColor(fg, bg));
+            if (border != Unset) d.drawCircle(cx, cy, radius, border);
+            break;
+        case Kind::Line: d.drawLine(r.x, r.y, r.x + r.w - 1, r.y + r.h - 1, fg); break;
+        case Kind::Slider: case Kind::Progress:
+            box(d, r, overrideColor(Rule, bg), border, e.radius);
+            if (v.position > 0) box(d, {r.x, r.y, int16_t(v.position), r.h}, fg, Unset, e.radius);
+            break;
+        case Kind::Knob: case Kind::RotaryKnob: {
+            d.fillCircle(cx, cy, radius, overrideColor(DefaultPanel, bg));
+            d.drawCircle(cx, cy, radius, overrideColor(Rule, border));
+            const float angle = (v.position + 135) * DEG_TO_RAD;
+            d.drawLine(cx, cy, cx + lroundf(cosf(angle) * radius), cy + lroundf(sinf(angle) * radius), fg);
+            break;
         }
-        const auto& entry = bt.found[index];
-        const bool selected = device::sameAdvertised(entry.address, v.selected);
-        const bool associated = device::sameStable(entry.address, bt.saved.identity);
-        char address[18], meta[38];
-        device::format(entry.address, address);
-        snprintf(meta, sizeof(meta), "%s   %d dBm", address, entry.rssi);
-        const char* name = associated && bt.saved.alias[0] ? bt.saved.alias :
-                           entry.name[0] ? entry.name : "Nano Cortex (sem nome)";
-        if (!changed(2 + row, hash(hash(73 + selected + 2 * associated, name), meta))) continue;
-        tft.fillRect(r.x, r.y, r.w, r.h, Panel);
-        tft.fillRect(r.x, r.y, 3, r.h, selected ? Red : associated ? Green : Rule);
-        fitted(name, {17, int16_t(r.y + 3), 280, 9}, White, Panel);
-        fitted(meta, {17, int16_t(r.y + 13), 280, 9}, Quiet, Panel);
+        case Kind::Switch:
+            box(d, r, overrideColor(Rule, bg), border, min(r.w, r.h) / 2);
+            d.fillCircle(v.active ? r.x + r.w - radius - 1 : r.x + radius, cy, max(0, radius - 2), fg);
+            break;
+        case Kind::Meter: meter(d, r, v); break;
+        case Kind::Needle: case Kind::Arc: case Kind::Strobe: tunerShape(d, r, clip, e, v); break;
+        case Kind::Digits: segmentNote(d, r, e, v); break;
+        case Kind::ParameterControl:
+            box(d,r,bg,border,3);
+            d.fillTriangle(r.x+5,cy,r.x+10,cy-3,r.x+10,cy+3,fg);
+            d.fillTriangle(r.x+r.w-5,cy,r.x+r.w-10,cy-3,r.x+r.w-10,cy+3,fg);
+            if (v.active) d.fillCircle(cx,cy,3,fg);
+            break;
+        case Kind::Chain: case Kind::Presets: row(d, r, e, v); break;
+        default: box(d, r, bg, border, e.radius); break;
     }
-    if (changed(7, 9 + bt.scanning + 2 * bt.saved.released + 4 * bt.saved.autoReconnect +
-                    8 * bt.connected + 16 * saved)) {
-        button(bluetoothAction(0, 0), bt.scanning ? "A PROCURAR" : "SCAN", !bt.saved.released);
-        button(bluetoothAction(0, 1), "CONNECT", !bt.saved.released && !bt.connected);
-        button(bluetoothAction(0, 2), "DISCONNECT", bt.connected || bt.scanning);
-        button(bluetoothAction(1, 0), bt.saved.autoReconnect ? "AUTO ON" : "AUTO OFF", true,
-               bt.saved.autoReconnect ? Green : Quiet);
-        button(bluetoothAction(1, 1), bt.saved.released ? "RESUME BLE" : "RELEASE BLE");
-        button(bluetoothAction(1, 2), "FORGET DEVICE", saved);
-    }
-    footerButtons("BACK", "UP", "DOWN", "ALIAS", 7 | (saved ? 8 : 0));
 }
 
-void savePage(const View& v) {
-    if (changed(1, hash(hash(hash(48 + v.modified, v.heading), v.message), v.pendingName))) {
-        tft.fillRect(0, 41, 320, 157, Background);
-        title(v.page == Page::Confirm ? v.confirmTitle : "SAVE PRESET", v);
-        fitted(v.heading, {10, 77, 300, 17}, White, Background, 2);
-        fitted(v.message, {10, 114, 300, 16}, v.modified ? Amber : Quiet, Background);
-        if (v.page == Page::Confirm && v.pendingName[0]) {
-            fitted(v.pendingName, {10, 146, 300, 16}, White, Background);
+template<class Display>
+void compose(Display& d, Rect screen, const Layout& layout, const View& view, bool buffered) {
+    const int dx = buffered ? screen.x : 0, dy = buffered ? screen.y : 0;
+    const Rect clip{int16_t(screen.x - dx), int16_t(screen.y - dy), screen.w, screen.h};
+    d.setViewport(clip.x, clip.y, clip.w, clip.h, false);
+    d.fillRect(clip.x, clip.y, clip.w, clip.h, Background);
+    for (unsigned i = 0; i < layout.count; ++i) {
+        const auto& e = layout.elements[i];
+        if (!(hitFlags[i] & 1) || !overlap(e.rect, screen)) continue;
+        const Rect local{int16_t(e.rect.x - dx), int16_t(e.rect.y - dy), e.rect.w, e.rect.h};
+        const int x = max(local.x, clip.x), y = max(local.y, clip.y);
+        d.setViewport(x, y, min(local.x + local.w, clip.x + clip.w) - x,
+                      min(local.y + local.h, clip.y + clip.h) - y, false);
+        char value[112], extra[112];
+        auto v = describe(e, view, hitFlags[i] & 2, value, extra);
+        if (e.binding == Binding::ProjectSaveIcon && e.pulseMs && view.save == SaveState::Dirty) {
+            const float phase = float((uint32_t(pulseBucket) * 50) % e.pulseMs) / e.pulseMs;
+            const auto level = e.pulseMin + lroundf((e.pulseMax - e.pulseMin) * (1 - cosf(TWO_PI * phase)) / 2);
+            v.style.color = blend565(v.style.color, overrideColor(Background, v.style.bg), level);
         }
-    }
-    if (v.page == Page::Confirm) footerButtons("CANCEL", "", "", "CONFIRM",
-                                               v.connected && !v.locked ? 9 : 1);
-    else footerButtons("CANCEL", "SAVE", "SAVE AS", "RENAME", v.connected && !v.locked ? 15 : 1);
-}
-
-void keyboard(const View& v) {
-    if (firstFrame) {
-        title(v.page == Page::Alias ? "NOME LOCAL DO DISPOSITIVO" : "NOME DO PRESET", v);
-        for (unsigned i = 0; Keys[i]; ++i) {
-            char label[] = {Keys[i] == ' ' ? '_' : Keys[i], 0};
-            button(key(i), label);
+        if (e.binding == Binding::BluetoothScan && e.pulseMs && view.bluetooth && view.bluetooth->scanning) {
+            const float phase = float((uint32_t(pulseBucket) * 50) % e.pulseMs) / e.pulseMs;
+            const auto level = e.pulseMin + lroundf((e.pulseMax - e.pulseMin) * (1 - cosf(TWO_PI * phase)) / 2);
+            v.style.color = blend565(v.style.color, overrideColor(Background, v.style.bg), level);
         }
+        drawElement(d, local, clip, e, v);
+        d.resetViewport();
     }
-    if (changed(1, hash(hash(44, v.pendingName), v.message))) {
-        tft.fillRect(10, 63, 300, 15, Panel);
-        fitted(v.pendingName, {13, 66, 294, 10}, White, Panel);
-        tft.fillRect(10, 191, 300, 12, Background);
-        fitted(v.message, {10, 192, 300, 9}, Amber, Background);
-    }
-    footerButtons("CANCEL", "APAGAR", "", v.page == Page::Alias ? "GUARDAR" : "CONTINUAR");
+    d.resetViewport();
 }
 
 void readRegister(uint8_t command, uint8_t (&bytes)[4]) {
@@ -439,8 +739,8 @@ void begin() {
     tft.setRotation(1);
     ledcSetup(BacklightChannel, 12000, 8);
     ledcAttachPin(TFT_BL, BacklightChannel);
-    region.setColorDepth(8);
-    region.createSprite(292, 64);
+    tile.setColorDepth(16);
+    tile.createSprite(TileWidth, TileHeight);
     identify();
 }
 
@@ -450,40 +750,82 @@ void brightness(uint8_t percent) {
 }
 
 void render(const View& v) {
-    firstFrame |= lastPage != v.page;
-    if (firstFrame) {
-        tft.fillScreen(Background);
+    const bool animate = v.now / 50 != pulseBucket;
+    if (animate) pulseBucket = v.now / 50;
+    const bool newPage = firstFrame || lastPage != v.page;
+    if (newPage) {
+        memset(valid, 0, sizeof(valid));
         lastPage = v.page;
+        firstFrame = false;
+        nextTile = 0;
     }
-    head(v);
-    switch (v.page) {
-        case Page::Performance: performance(v); break;
-        case Page::Tuner: tuner(v); break;
-        case Page::Browser: browser(v); break;
-        case Page::Signal:
-            if (changed(1, 25 + v.modified)) {
-                tft.fillRect(0, 42, 320, 22, Background);
-                title("SIGNAL CHAIN", v);
-            }
-            chain(v);
-            footerButtons("BACK", "", "", "SAVE", v.connected && !v.locked ? 9 : 1);
-            break;
-        case Page::Parameters: parameters(v); break;
-        case Page::Settings: settings(v); break;
-        case Page::Bluetooth: bluetooth(v); break;
-        case Page::Save: case Page::Confirm: savePage(v); break;
-        case Page::Name: case Page::Alias: keyboard(v); break;
-        case Page::Calibrate:
-            if (changed(1, 7 + v.calibrationStep)) {
-                tft.fillRect(0, 41, 320, 199, Background);
-                text("Toque nas quatro cruzes", 160, 114, MC_DATUM, 1, White);
-                const auto p = corner(v.calibrationStep);
-                tft.drawFastHLine(p.x - 8, p.y, 17, Red);
-                tft.drawFastVLine(p.x, p.y - 8, 17, Red);
-            }
-            break;
+    const auto& layout = layouts[unsigned(v.page)];
+    uint32_t desired[Tiles] = {};
+    for (unsigned i = 0; i < layout.count; ++i) {
+        const auto& e = layout.elements[i];
+        hitFlags[i] = 0;
+        if (!visible(e, v)) continue;
+        const bool enabled = e.enabled == Binding::None || test(e.enabled, e.index, v);
+        hitFlags[i] = enabled ? 3 : 1;
+        char value[112], extra[112];
+        const auto key = signature(i, describe(e, v, enabled, value, extra));
+        const int right = (e.rect.x + e.rect.w - 1) / TileWidth;
+        const int bottom = (e.rect.y + e.rect.h - 1) / TileHeight;
+        for (int y = e.rect.y / TileHeight; y <= bottom; ++y)
+            for (int x = e.rect.x / TileWidth; x <= right; ++x)
+                desired[y * Columns + x] = mix(desired[y * Columns + x], key);
     }
-    firstFrame = false;
+    const uint32_t started = micros();
+    for (int scanned = 0; scanned < Tiles; ++scanned) {
+        const unsigned n = nextTile;
+        nextTile = (nextTile + 1) % Tiles;
+        if (valid[n] && desired[n] == drawn[n]) continue;
+        const Rect rect{int16_t(n % Columns * TileWidth), int16_t(n / Columns * TileHeight), TileWidth, TileHeight};
+        if (tile.getPointer()) {
+            compose(tile, rect, layout, v, true);
+            tile.pushSprite(rect.x, rect.y);
+        } else {
+            compose(tft, rect, layout, v, false);
+        }
+        valid[n] = true;
+        drawn[n] = desired[n];
+        // Return regularly to the touch and BLE consumers, even on a full page change.
+        if (micros() - started >= 7500) break;
+    }
+    if (animate && !newPage) {
+        for (unsigned i = 0; i < layout.count; ++i) {
+            const auto& e = layout.elements[i];
+            if (!(hitFlags[i] & 1) || !e.pulseMs) continue;
+            const bool savePulse = e.binding == Binding::ProjectSaveIcon && v.save == SaveState::Dirty;
+            const bool scanPulse = e.binding == Binding::BluetoothScan && v.bluetooth && v.bluetooth->scanning;
+            if (!savePulse && !scanPulse) continue;
+            compose(tft, e.rect, layout, v, false);
+        }
+    }
 }
 
+namespace ui {
+namespace {
+Hit findHit(Page page, Point point, Action only, bool prolonged) {
+    if (!firstFrame && page == lastPage) {
+        const auto& layout = layouts[unsigned(page)];
+        for (int i = layout.count - 1; i >= 0; --i) {
+            const auto& e = layout.elements[i];
+            const auto action = prolonged ? e.longAction : e.action;
+            // Gesture regions (header swipes and preset-list swipes) are queried
+            // explicitly by the gesture handler. They must not shadow taps on
+            // controls placed over the same visual area.
+            if (only != Action::PresetHeaderSwipe && action == Action::PresetHeaderSwipe) continue;
+            if (only != Action::PresetSwipe && action == Action::PresetSwipe) continue;
+            if (hitFlags[i] == 3 && action != Action::None && (only == Action::None || action == only)
+                && area(e).contains(point)) return {action, prolonged ? e.longArg : e.arg, e.rect};
+        }
+    }
+    return {Action::None, 0, {}};
+}
+}
+Hit hit(Page page, Point point, Action only) { return findHit(page, point, only, false); }
+Hit hit(Page page, Point point) { return hit(page, point, Action::None); }
+Hit longHit(Page page, Point point) { return findHit(page, point, Action::None, true); }
+}
 }

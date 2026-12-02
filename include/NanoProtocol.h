@@ -32,6 +32,8 @@ constexpr size_t PresetCount = 64;
 constexpr size_t PresetNameSize = 65;
 constexpr size_t MaxParameters = 24;
 constexpr size_t FxCount = 5;
+constexpr size_t CaptureCount = 25;
+constexpr size_t CabinetCount = 5;
 
 struct PresetDetails {
     uint32_t models[FxCount] = {};
@@ -41,6 +43,7 @@ struct PresetDetails {
     uint8_t bank = 0;
     uint8_t capture = 0;
     uint8_t cabinet = 0;
+    bool fourPresetMode = false;
     uint8_t controls[6] = {};
     int8_t assignments[4] = {-1, -1, -1, -1};
     char captureName[PresetNameSize] = {};
@@ -56,11 +59,18 @@ struct Event {
     int8_t muted = -1;
     int8_t deviationValid = -1;
     bool centered = false;
+    bool centeredKnown = false;
+    bool centsKnown = false;
+    int8_t selector = -1;
+    uint8_t selectorValue = 0;
     bool valid = false;
     float hz = 0;
     float cents = 0;
     uint8_t presetIndex = 0;
     bool hasNames = false;
+    bool hasSlotNames = false;
+    int8_t footswitch = -1;
+    bool footswitchKnown = false;
     bool ok = false;
     int8_t slot = -1;
     uint8_t count = 0;
@@ -74,16 +84,22 @@ struct Event {
 
 using PresetNames = char[PresetCount][PresetNameSize];
 
+struct Catalogue {
+    PresetNames presets;
+    char captures[CaptureCount][PresetNameSize];
+    char cabinets[CabinetCount][PresetNameSize];
+};
+
 class Receiver {
 public:
     bool ingest(const uint8_t* packet, size_t length, uint32_t now, Event& event);
     void reset();
-    const PresetNames& catalogue() const { return names_; }
+    const Catalogue& catalogue() const { return names_; }
 
 private:
     // The full state response includes names and can reach 18 KiB upstream.
     uint8_t buffer_[24 * 1024];
-    PresetNames names_ = {};
+    Catalogue names_{};
     size_t used_ = 0;
     bool active_ = false;
     bool oversized_ = false;
@@ -94,6 +110,6 @@ constexpr size_t MaxCommand = 80;
 size_t encodeFrame(uint32_t type, const uint8_t* payload, size_t length,
                    uint8_t (&output)[MaxCommand]);
 bool parse(uint32_t type, const uint8_t* payload, size_t length, Event& event,
-           PresetNames* names = nullptr);
+           Catalogue* names = nullptr);
 
 }

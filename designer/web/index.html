@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>NEO UI Designer</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/konva.min.js"></script>
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><strong><em>NEO</em> UI DESIGNER</strong><small>NeoCortex · ESP32 CYD</small></div>
+    <div class="toolbar" aria-label="Projeto">
+      <button id="open" title="Abrir projeto JSON">Open</button>
+      <button id="save" title="Guardar projeto JSON">Save</button>
+      <span class="divider"></span>
+      <button id="undo" title="Ctrl+Z">Undo</button>
+      <button id="redo" title="Ctrl+Shift+Z">Redo</button>
+      <span class="divider"></span>
+      <button id="preview" title="Pré-visualização interativa (P)" aria-pressed="false">Preview</button>
+      <button id="export" title="Validar e gerar o header C++">Export</button>
+      <button id="build" title="Compilar com PlatformIO">Build</button>
+      <button id="flash" class="danger" title="Gravar firmware no ESP32" disabled>Flash</button>
+    </div>
+    <select id="env" aria-label="Controlador TFT"></select>
+  </header>
+
+  <main>
+    <aside class="library" aria-label="Ecrãs, elementos e camadas">
+      <section>
+        <h2>Ecrãs</h2>
+        <div id="screens" class="scroll-list"></div>
+      </section>
+      <section>
+        <h2>Elementos</h2>
+        <div class="row"><select id="element-type" aria-label="Tipo de elemento"></select><button id="add" title="Adicionar elemento">+</button></div>
+        <button id="import" class="full">Importar imagem</button>
+        <button id="asset-library" class="full">Biblioteca de imagens</button>
+      </section>
+      <section class="layer-section">
+        <h2>Camadas <span id="layer-count"></span></h2>
+        <div class="icon-row" aria-label="Ordem e edição das camadas">
+          <button id="raise" title="Subir na ordem Z" aria-label="Subir na ordem Z">↑</button>
+          <button id="lower" title="Descer na ordem Z" aria-label="Descer na ordem Z">↓</button>
+          <button id="duplicate" title="Duplicar (Ctrl+D)" aria-label="Duplicar">⧉</button>
+          <button id="delete" title="Eliminar (Delete)" aria-label="Eliminar">⌫</button>
+        </div>
+        <div id="layers" class="scroll-list"></div>
+      </section>
+    </aside>
+
+    <section class="workspace" aria-label="Canvas">
+      <div class="canvas-bar">
+        <div class="row"><strong id="screen-title">Performance</strong><small>320 × 240</small></div>
+        <div class="row canvas-controls">
+          <label>Zoom <select id="zoom"><option value="1">100%</option><option value="2" selected>200%</option><option value="3">300%</option><option value="4">400%</option></select></label>
+          <label title="Mostrar grelha"><input id="grid" type="checkbox"> Grelha</label>
+          <input id="grid-size" type="number" min="2" max="64" aria-label="Tamanho da grelha (px)">
+          <label title="Ajustar à grelha"><input id="snap" type="checkbox"> Snap</label>
+          <label><input id="guides" type="checkbox" checked> Guias</label>
+          <label><input id="touch-zones" type="checkbox"> Toque</label>
+        </div>
+      </div>
+      <div id="viewport" tabindex="0" aria-label="Área de edição de 320 por 240 píxeis"><div id="stage"></div></div>
+      <section class="simulator">
+        <div class="row"><h2>Simulador</h2><span class="sim-tag">Dados simulados</span></div>
+        <div class="sim-controls">
+          <label>Preset <input id="sim-preset" type="number" min="1" max="64" value="8"></label>
+          <label>Nota <select id="sim-note"></select></label>
+          <label><input id="sim-tuner-open" type="checkbox"> Tuner automático</label>
+          <label>Strobe base (%) <input id="strobe-rate" type="number" min="25" max="200" value="100"></label>
+          <label>Modo <select id="sim-tuner-mode"><option value="0">Needle</option><option value="1">Strobe</option><option value="2">Digital</option></select></label>
+          <label><input id="sim-centered" type="checkbox"> Centrado recebido</label>
+          <label><input id="sim-mute" type="checkbox"> Mute</label>
+          <label>Referência <input id="sim-frequency" type="number" min="400" max="480" value="440"></label>
+          <label class="sim-cents">Cents <input id="sim-cents" type="range" min="-50" max="50" value="0"><output id="cents">0</output></label>
+          <label><input id="sim-signal" type="checkbox" checked> Sinal</label>
+          <label><input id="sim-ble" type="checkbox" checked> Bluetooth</label>
+          <label><input id="sim-paired" type="checkbox" checked> Nano associado</label>
+          <label><input id="sim-scanning" type="checkbox"> À procura</label>
+          <label><input id="sim-dirty" type="checkbox"> Alterações</label>
+          <label>Footswitch <select id="sim-footswitch"><option value="-1">—</option><option value="0">I-A · amarelo</option><option value="1">I-B · roxo</option><option value="2">II-A · amarelo</option><option value="3">II-B · roxo</option></select></label>
+          <label>SAVE <select id="sim-save"><option value="auto">Automático</option><option value="writing">A gravar</option><option value="saved">Confirmado</option><option value="error">Erro</option></select></label>
+          <label>Capture <input id="sim-capture" type="text" maxlength="64"></label>
+          <label>IR <input id="sim-ir" type="text" maxlength="64"></label>
+          <label>Stage Lock <input id="sim-lock" type="checkbox"></label>
+          <label>Efeito <select id="sim-effect" aria-label="Efeito simulado"></select></label>
+          <label><input id="sim-active" type="checkbox" checked> Ativo</label>
+          <label><input id="sim-empty" type="checkbox"> Vazio</label>
+          <label>Toque longo (ms) <input id="hold-ms" type="number" min="250" max="2000" value="600"></label>
+          <label>Gráficos (KiB) <input id="budget-kib" type="number" min="1" max="1024" value="150"></label>
+        </div>
+      </section>
+    </section>
+
+    <aside class="inspector" aria-label="Propriedades do elemento">
+      <div class="inspector-title"><h2>Propriedades</h2><small id="selection-label"></small></div>
+      <div id="properties"></div>
+    </aside>
+  </main>
+
+  <footer>
+    <span id="status" role="status" aria-live="polite">A abrir o projeto…</span>
+    <span id="usage"></span>
+    <button id="show-log" hidden>Registo PlatformIO</button>
+    <button id="help" aria-label="Atalhos de teclado" title="Atalhos de teclado">?</button>
+  </footer>
+
+  <input hidden id="project-file" type="file" accept=".json,application/json">
+  <input hidden id="image-file" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" multiple>
+  <dialog id="assets-dialog"><form method="dialog">
+    <h2>Biblioteca de imagens</h2><p id="asset-library-mode"></p>
+    <div id="asset-grid"></div><button>Fechar</button>
+  </form></dialog>
+  <dialog id="log-dialog"><form method="dialog"><h2>Registo PlatformIO</h2><pre id="log"></pre><button>Fechar</button></form></dialog>
+  <dialog id="flash-dialog"><form method="dialog">
+    <h2>Gravar o ESP32</h2><p id="flash-target"></p>
+    <label class="row"><input type="checkbox" id="confirm-flash"> Confirmo a gravação no ESP32 CYD.</label>
+    <div class="dialog-actions"><button value="cancel">Cancelar</button><button id="confirm-upload" value="upload" class="danger" disabled>Gravar ESP32</button></div>
+  </form></dialog>
+  <dialog id="help-dialog"><form method="dialog">
+    <h2>Atalhos de teclado</h2>
+    <dl>
+      <dt>Shift + clique</dt><dd>Adicionar ou remover da seleção</dd>
+      <dt>Arrastar no fundo / Alt + arrastar</dt><dd>Selecionar por área</dd>
+      <dt>Setas / Shift + setas</dt><dd>Mover 1 ou 10 píxeis</dd>
+      <dt>Ctrl + Z / Ctrl + Shift + Z</dt><dd>Desfazer / refazer</dd>
+      <dt>Ctrl + C / V / D</dt><dd>Copiar / colar / duplicar</dd>
+      <dt>Ctrl + O / S</dt><dd>Abrir / guardar JSON</dd>
+      <dt>Delete / Esc</dt><dd>Eliminar / limpar seleção</dd>
+      <dt>P</dt><dd>Alternar Preview</dd>
+    </dl>
+    <button>Fechar</button>
+  </form></dialog>
+</body>
+</html>
